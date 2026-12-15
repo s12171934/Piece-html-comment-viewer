@@ -1,0 +1,104 @@
+use std::path::PathBuf;
+
+pub const USAGE: &str = "사용법: html-review-harness <파일.html> [--store-beside-file | --store-app-data] [--data-dir <폴더>] [--activate]
+  --store-beside-file  댓글을 HTML 옆 <파일>.comments.json 에 저장(설정 storeBesideFile=true 로 기록)
+  --store-app-data     앱 데이터 폴더에 저장(설정 storeBesideFile=false 로 기록)
+  --data-dir <폴더>     설정·앱 데이터 루트(기본: ~/Library/Application Support/mac-html-review-harness)
+  --activate           창을 띄울 때 앱을 앞으로 가져온다(기본은 다른 앱의 포커스를 건드리지 않음)
+환경변수: HTML_REVIEW_STORE_BESIDE_FILE=1|0, HTML_REVIEW_DATA_DIR=<폴더>";
+
+#[derive(Debug, PartialEq)]
+pub struct Options {
+    pub html: PathBuf,
+    /// `Some` 이면 시작 전에 설정 `storeBesideFile` 에 기록한다. `None` 이면 저장된 설정을 쓴다.
+    pub store_beside_file: Option<bool>,
+    pub data_dir: PathBuf,
+    pub activate: bool,
+}
+
+impl Options {
+    pub fn parse(
+        args: impl IntoIterator<Item = String>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let mut html = None;
+        let mut beside = env("HTML_REVIEW_STORE_BESIDE_FILE")
+            .map(|v| matches!(v.as_str(), "1" | "true" | "yes"));
+        let mut data_dir = env("HTML_REVIEW_DATA_DIR").map(PathBuf::from);
+        let mut activate = false;
+        let mut args = args.into_iter();
+        while let Some(a) = args.next() {
+            match a.as_str() {
+                "--store-beside-file" => beside = Some(true),
+                "--store-app-data" => beside = Some(false),
+                "--activate" => activate = true,
+                "--data-dir" => {
+                    data_dir = Some(
+                        args.next()
+                            .ok_or("--data-dir 뒤에 폴더가 필요합니다")?
+                            .into(),
+                    )
+                }
+                "-h" | "--help" => return Err("도움말".into()),
+                s if s.starts_with('-') => return Err(format!("알 수 없는 옵션 {s}")),
+                s if html.is_none() => html = Some(PathBuf::from(s)),
+                s => return Err(format!("인자가 너무 많습니다: {s}")),
+            }
+        }
+        let data_dir = match data_dir {
+            Some(d) => d,
+            None => PathBuf::from(env("HOME").ok_or("HOME 이 없습니다")?)
+                .join("Library/Application Support/mac-html-review-harness"),
+        };
+        Ok(Self {
+            html: html.ok_or("HTML 파일 경로가 필요합니다")?,
+            store_beside_file: beside,
+            data_dir,
+            activate,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(map: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |k| {
+            map.iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn parses_args_and_env() {
+        let o = Options::parse(["a.html".to_string()], env(&[("HOME", "/h")])).unwrap();
+        assert_eq!(o.store_beside_file, None);
+        assert_eq!(
+            o.data_dir,
+            PathBuf::from("/h/Library/Application Support/mac-html-review-harness")
+        );
+        let o = Options::parse(
+            ["--store-beside-file", "a.html", "--data-dir", "/d"].map(String::from),
+            env(&[("HTML_REVIEW_STORE_BESIDE_FILE", "0")]),
+        )
+        .unwrap();
+        assert_eq!(o.store_beside_file, Some(true));
+        assert_eq!(o.data_dir, PathBuf::from("/d"));
+        let o = Options::parse(
+            ["a.html".to_string()],
+            env(&[
+                ("HTML_REVIEW_STORE_BESIDE_FILE", "1"),
+                ("HTML_REVIEW_DATA_DIR", "/x"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            (o.store_beside_file, o.data_dir),
+            (Some(true), PathBuf::from("/x"))
+        );
+        assert!(Options::parse(Vec::<String>::new(), env(&[("HOME", "/h")])).is_err());
+        assert!(Options::parse(["--bogus".to_string()], env(&[])).is_err());
+    }
+}

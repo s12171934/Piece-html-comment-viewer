@@ -1,0 +1,6 @@
+/target
+node_modules/
+.DS_Store
+*.comments.json.tmp
+# 실측 중 픽스처 옆에 생기는 sidecar
+fixtures/*.comments.json

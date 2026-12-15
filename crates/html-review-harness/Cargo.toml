@@ -1,0 +1,19 @@
+[package]
+name = "html-review-harness"
+version = "0.1.0"
+description = "셸이 생기기 전까지 HTML 리뷰 모듈을 계약대로 띄워 보는 최소 호스트(macOS)"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+module-api = { path = "../module-api" }
+module-host = { path = "../module-host" }
+html-review = { path = "../html-review" }
+html-review-webview = { path = "../html-review-webview" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry", "NSNotification", "NSObject"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSWindow", "NSView", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSGraphics"] }

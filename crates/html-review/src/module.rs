@@ -1,0 +1,648 @@
+//! `ModuleFactory` / `Module` 구현.
+
+use crate::{
+    model::{
+        AnchorState, AnchorStatus, Comment, CommentFile, DocumentMeta, MarkerStatus, FILE_FORMAT,
+    },
+    store::{self, AppDataStore, CommentStore, SidecarStore},
+    time::now_iso,
+    view::{CommentRow, DocumentView, HtmlReviewViewState},
+};
+use module_api::*;
+use serde::Deserialize;
+use std::{
+    any::TypeId,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{mpsc, Arc},
+    thread,
+};
+
+pub const MODULE_ID: ModuleId = ModuleId("mac-html-review");
+pub const SURFACE_MAIN: SurfaceId = SurfaceId("main");
+
+/// 명령 ID. 모두 `main` 뷰에서 오는 `Invoke` 다.
+pub mod actions {
+    use module_api::ActionId;
+    /// `Text`: 열 HTML 파일 경로.
+    pub const OPEN_FILE: ActionId = ActionId("open-file");
+    /// `Empty`: 열린 문서를 닫는다.
+    pub const CLOSE_FILE: ActionId = ActionId("close-file");
+    /// `Text`: `{"token", "records": [FeedbackRecord…]}` — 위젯 저장소의 전체 스냅샷.
+    pub const SYNC_COMMENTS: ActionId = ActionId("sync-comments");
+    /// `Text`: `{"token", "record": FeedbackRecord}` — 단건 생성·수정.
+    pub const UPSERT_COMMENT: ActionId = ActionId("upsert-comment");
+    /// `Text`: `{"token", "id"}` — 단건 삭제.
+    pub const DELETE_COMMENT: ActionId = ActionId("delete-comment");
+    /// `Text`: `{"token", "statuses": [{feedbackId, annotationIndex, placement}…]}` — 앵커 상태 보고.
+    pub const REPORT_ANCHORS: ActionId = ActionId("report-anchors");
+    /// `Text`: 댓글 ID, 빈 문자열이면 선택 해제.
+    pub const SELECT_COMMENT: ActionId = ActionId("select-comment");
+
+    pub const ALL: [ActionId; 7] = [
+        OPEN_FILE,
+        CLOSE_FILE,
+        SYNC_COMMENTS,
+        UPSERT_COMMENT,
+        DELETE_COMMENT,
+        REPORT_ANCHORS,
+        SELECT_COMMENT,
+    ];
+}
+
+/// 설정 키(모두 Toggle).
+pub mod settings_keys {
+    /// 켜면 HTML 옆 sidecar, 끄면 앱 데이터 폴더에 저장한다. 문서를 열 때 읽는다.
+    pub const STORE_BESIDE_FILE: &str = "storeBesideFile";
+    pub const STORE_BESIDE_FILE_DEFAULT: bool = false;
+    /// 목록에 "대상 요소 없음" 을 표시한다.
+    pub const SHOW_MISSING_TARGETS: &str = "showMissingTargets";
+    pub const SHOW_MISSING_TARGETS_DEFAULT: bool = true;
+}
+
+// ---------------------------------------------------------------------------
+// Factory
+// ---------------------------------------------------------------------------
+
+/// 팩터리. 앱 데이터 저장소의 루트를 생성 시 주입한다(설정 범위 `modules/<ModuleId>/` 와 별개).
+pub struct HtmlReviewFactory {
+    data_root: PathBuf,
+}
+
+impl HtmlReviewFactory {
+    pub fn new(data_root: impl Into<PathBuf>) -> Self {
+        Self {
+            data_root: data_root.into(),
+        }
+    }
+}
+
+impl ModuleFactory for HtmlReviewFactory {
+    fn descriptor(&self) -> ModuleDescriptor {
+        let view_action = |id: ActionId, title: &'static str, input: PayloadKind| ActionSpec {
+            id,
+            title,
+            trigger: Trigger::Invoke,
+            input,
+            needs: vec![],
+            views: vec![SURFACE_MAIN],
+        };
+        ModuleDescriptor {
+            id: MODULE_ID,
+            title: "HTML 리뷰",
+            menu_entry: Some(ModuleMenuSpec {
+                surface: SURFACE_MAIN,
+            }),
+            settings: vec![
+                SettingSpec {
+                    key: settings_keys::STORE_BESIDE_FILE,
+                    title: "댓글을 HTML 파일 옆에 저장(.comments.json)",
+                    kind: SettingKind::Toggle {
+                        default: settings_keys::STORE_BESIDE_FILE_DEFAULT,
+                    },
+                },
+                SettingSpec {
+                    key: settings_keys::SHOW_MISSING_TARGETS,
+                    title: "댓글 목록에 대상 요소 없음 표시",
+                    kind: SettingKind::Toggle {
+                        default: settings_keys::SHOW_MISSING_TARGETS_DEFAULT,
+                    },
+                },
+            ],
+            actions: vec![
+                view_action(actions::OPEN_FILE, "HTML 파일 열기", PayloadKind::Text),
+                view_action(actions::CLOSE_FILE, "파일 닫기", PayloadKind::Empty),
+                view_action(actions::SYNC_COMMENTS, "댓글 동기화", PayloadKind::Text),
+                view_action(actions::UPSERT_COMMENT, "댓글 저장", PayloadKind::Text),
+                view_action(actions::DELETE_COMMENT, "댓글 삭제", PayloadKind::Text),
+                view_action(actions::REPORT_ANCHORS, "앵커 상태 보고", PayloadKind::Text),
+                view_action(actions::SELECT_COMMENT, "댓글 선택", PayloadKind::Text),
+            ],
+            bindings: vec![],
+            surfaces: vec![SurfaceSpec {
+                id: SURFACE_MAIN,
+                title: "HTML 리뷰",
+                kind: SurfaceKind::Content,
+                state_type: TypeId::of::<HtmlReviewViewState>(),
+            }],
+        }
+    }
+
+    fn create(&self) -> Result<Box<dyn Module>, ModuleError> {
+        Ok(Box::new(HtmlReviewModule::new(self.data_root.clone())))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Worker
+// ---------------------------------------------------------------------------
+
+enum Job {
+    Load {
+        request: RequestId,
+        path: PathBuf,
+        store: Arc<dyn CommentStore>,
+    },
+    Save {
+        request: RequestId,
+        path: PathBuf,
+        store: Arc<dyn CommentStore>,
+        file: Box<CommentFile>,
+    },
+}
+
+/// 작업 스레드가 돌려주는 값(`WorkValue::Data`).
+struct Loaded {
+    path: PathBuf,
+    content_hash: String,
+    store: Arc<dyn CommentStore>,
+    location: PathBuf,
+    file: Option<CommentFile>,
+}
+
+struct Saved {
+    #[allow(dead_code)]
+    location: PathBuf,
+}
+
+/// 한 줄로 직렬화된 파일 I/O. 저장 순서가 뒤집히지 않게 스레드 하나만 쓴다.
+struct IoWorker {
+    tx: Option<mpsc::Sender<Job>>,
+}
+
+impl IoWorker {
+    fn spawn(sink: Arc<dyn ResultSink>) -> Result<Self, ModuleError> {
+        let (tx, rx) = mpsc::channel::<Job>();
+        thread::Builder::new()
+            .name("html-review-io".into())
+            .spawn(move || {
+                // 송신기가 닫혀도 남은 저장 작업은 끝낸다. 통로가 닫혔으면 결과만 버린다.
+                for job in rx {
+                    let (request, outcome) = run_job(job);
+                    let _ = sink.post(request, outcome);
+                }
+            })
+            .map_err(|e| format!("작업 스레드 시작 실패: {e}"))?;
+        Ok(Self { tx: Some(tx) })
+    }
+
+    fn send(&self, job: Job) -> Result<(), ModuleError> {
+        self.tx
+            .as_ref()
+            .ok_or_else(|| "작업 스레드가 멈춤".to_string())?
+            .send(job)
+            .map_err(|_| "작업 스레드가 멈춤".to_string())
+    }
+
+    /// 송신기를 닫는다. 스레드 종료를 기다리지 않는다(메인 루프를 막지 않음).
+    fn close(&mut self) {
+        self.tx = None;
+    }
+}
+
+fn run_job(job: Job) -> (RequestId, WorkOutcome) {
+    match job {
+        Job::Load {
+            request,
+            path,
+            store,
+        } => {
+            let result = (|| {
+                let path = store::normalize(&path)
+                    .map_err(|e| format!("{} 경로 오류: {e}", path.display()))?;
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("{} 열기 실패: {e}", path.display()))?;
+                let file = store.load(&path)?;
+                let location = store.location(&path);
+                Ok(Loaded {
+                    content_hash: store::content_hash(&bytes),
+                    path,
+                    store,
+                    location,
+                    file,
+                })
+            })();
+            (request, result.map(|l| WorkValue::Data(Box::new(l))))
+        }
+        Job::Save {
+            request,
+            path,
+            store,
+            file,
+        } => {
+            let result = store.save(&path, &file).map(|location| Saved { location });
+            (request, result.map(|s| WorkValue::Data(Box::new(s))))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Module
+// ---------------------------------------------------------------------------
+
+struct OpenDocument {
+    path: PathBuf,
+    token: u64,
+    content_hash: String,
+    store: Arc<dyn CommentStore>,
+    location: PathBuf,
+    comments: Vec<Comment>,
+}
+
+pub struct HtmlReviewModule {
+    data_root: PathBuf,
+    settings: Option<Rc<dyn Settings>>,
+    worker: Option<IoWorker>,
+    next_request: u64,
+    next_token: u64,
+    pending_load: Option<RequestId>,
+    pending_save: Option<RequestId>,
+    document: Option<OpenDocument>,
+    selected: Option<String>,
+    error: Option<String>,
+    view: HtmlReviewViewState,
+}
+
+#[derive(Deserialize)]
+struct Envelope<T> {
+    token: u64,
+    #[serde(flatten)]
+    body: T,
+}
+#[derive(Deserialize)]
+struct SyncBody {
+    records: Vec<Comment>,
+}
+#[derive(Deserialize)]
+struct UpsertBody {
+    record: Comment,
+}
+#[derive(Deserialize)]
+struct DeleteBody {
+    id: String,
+}
+#[derive(Deserialize)]
+struct ReportBody {
+    statuses: Vec<MarkerStatus>,
+}
+
+impl HtmlReviewModule {
+    pub fn new(data_root: PathBuf) -> Self {
+        Self {
+            data_root,
+            settings: None,
+            worker: None,
+            next_request: 0,
+            next_token: 0,
+            pending_load: None,
+            pending_save: None,
+            document: None,
+            selected: None,
+            error: None,
+            view: HtmlReviewViewState::default(),
+        }
+    }
+
+    fn toggle(&self, key: &str, default: bool) -> bool {
+        match self.settings.as_ref().map(|s| s.read(key)) {
+            Some(Ok(Some(v))) => match v.as_str() {
+                "true" => true,
+                "false" => false,
+                _ => default,
+            },
+            _ => default,
+        }
+    }
+
+    fn new_request(&mut self) -> RequestId {
+        self.next_request += 1;
+        RequestId(self.next_request)
+    }
+
+    fn worker(&self) -> Result<&IoWorker, ModuleError> {
+        self.worker
+            .as_ref()
+            .ok_or_else(|| "모듈이 시작되지 않음".to_string())
+    }
+
+    fn rebuild_view(&mut self) -> Vec<HostEffect> {
+        let show_missing = self.toggle(
+            settings_keys::SHOW_MISSING_TARGETS,
+            settings_keys::SHOW_MISSING_TARGETS_DEFAULT,
+        );
+        let (document, comments, missing_count) = match &self.document {
+            None => (None, Vec::new(), 0),
+            Some(d) => {
+                let rows: Vec<CommentRow> = d
+                    .comments
+                    .iter()
+                    .map(|c| CommentRow::from_comment(c, show_missing))
+                    .collect();
+                let missing = d
+                    .comments
+                    .iter()
+                    .filter(|c| c.anchor_status() == AnchorStatus::Missing)
+                    .count();
+                let view = DocumentView {
+                    path: d.path.clone(),
+                    token: d.token,
+                    content_hash: d.content_hash.clone(),
+                    store_kind: d.store.kind(),
+                    store_location: d.location.clone(),
+                    records: d.comments.clone(),
+                };
+                (Some(view), rows, missing)
+            }
+        };
+        self.view = HtmlReviewViewState {
+            revision: self.view.revision + 1,
+            loading: self.pending_load.is_some(),
+            document,
+            comments,
+            missing_count,
+            selected: self.selected.clone(),
+            error: self.error.clone(),
+            show_missing_targets: show_missing,
+        };
+        vec![HostEffect::Invalidate(SURFACE_MAIN)]
+    }
+
+    /// 열린 문서의 현재 댓글을 저장한다. 앞선 저장 요청은 대체된다.
+    fn persist(&mut self) -> Result<(), ModuleError> {
+        let request = self.new_request();
+        let d = self.document.as_ref().ok_or("열린 문서가 없음")?;
+        let file = CommentFile {
+            format: FILE_FORMAT,
+            document: DocumentMeta {
+                path: d.path.display().to_string(),
+                content_hash: d.content_hash.clone(),
+                saved_at: now_iso(),
+            },
+            comments: d.comments.clone(),
+        };
+        let job = Job::Save {
+            request,
+            path: d.path.clone(),
+            store: d.store.clone(),
+            file: Box::new(file),
+        };
+        self.worker()?.send(job)?;
+        self.pending_save = Some(request);
+        Ok(())
+    }
+
+    fn text(payload: &Payload) -> Result<&str, ModuleError> {
+        match payload {
+            Payload::Text(t) => Ok(t),
+            _ => Err("Text 인자가 필요함".to_string()),
+        }
+    }
+
+    /// 열린 문서에 대한 명령의 본문을 해석하고 토큰을 확인한다.
+    fn document_command<T: for<'de> Deserialize<'de>>(
+        &self,
+        payload: &Payload,
+    ) -> Result<T, ModuleError> {
+        let env: Envelope<T> = serde_json::from_str(Self::text(payload)?)
+            .map_err(|e| format!("명령 인자 형식 오류: {e}"))?;
+        match &self.document {
+            Some(d) if d.token == env.token => Ok(env.body),
+            Some(_) => Err("다른 문서에서 온 명령".to_string()),
+            None => Err("열린 문서가 없음".to_string()),
+        }
+    }
+
+    fn doc_mut(&mut self) -> &mut OpenDocument {
+        self.document.as_mut().expect("document_command 가 확인함")
+    }
+
+    fn open_file(&mut self, path: &str) -> Effects {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err("파일 경로가 비어 있음".to_string());
+        }
+        let beside = self.toggle(
+            settings_keys::STORE_BESIDE_FILE,
+            settings_keys::STORE_BESIDE_FILE_DEFAULT,
+        );
+        let store: Arc<dyn CommentStore> = if beside {
+            Arc::new(SidecarStore)
+        } else {
+            Arc::new(AppDataStore::new(self.data_root.clone()))
+        };
+        let request = self.new_request();
+        self.worker()?.send(Job::Load {
+            request,
+            path: PathBuf::from(path),
+            store,
+        })?;
+        // 새 열기 요청이 이전 열기 요청을 대체한다.
+        self.pending_load = Some(request);
+        self.error = None;
+        Ok(self.rebuild_view())
+    }
+
+    fn apply_reports(&mut self, statuses: &[MarkerStatus]) -> bool {
+        let now = now_iso();
+        let d = self.doc_mut();
+        let mut changed = false;
+        for c in &mut d.comments {
+            let mine: Vec<&str> = statuses
+                .iter()
+                .filter(|s| s.feedback_id == c.id)
+                .map(|s| s.placement.as_str())
+                .collect();
+            if mine.is_empty() {
+                continue; // 이번 보고에 없는 댓글(다른 페이지 범위 등)은 그대로 둔다.
+            }
+            let status = AnchorStatus::aggregate(mine);
+            if c.anchor_status() != status {
+                c.anchor_state = Some(AnchorState {
+                    status,
+                    checked_at: now.clone(),
+                });
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn merge_records(&mut self, records: Vec<Comment>) {
+        let d = self.doc_mut();
+        let previous = std::mem::take(&mut d.comments);
+        d.comments = records
+            .into_iter()
+            .map(|mut r| {
+                if r.anchor_state.is_none() {
+                    r.anchor_state = previous
+                        .iter()
+                        .find(|p| p.id == r.id)
+                        .and_then(|p| p.anchor_state.clone());
+                }
+                r
+            })
+            .collect();
+    }
+}
+
+impl Module for HtmlReviewModule {
+    fn start(&mut self, cx: ModuleContext) -> Effects {
+        if self.worker.is_some() {
+            return Err("이미 시작됨".to_string());
+        }
+        self.settings = Some(cx.settings);
+        self.worker = Some(IoWorker::spawn(cx.results)?);
+        Ok(self.rebuild_view())
+    }
+
+    fn handle_action(&mut self, event: ActionEvent) -> Effects {
+        self.worker()?;
+        if !matches!(event.phase, Phase::Invoke) {
+            return Err("Invoke 만 받음".to_string());
+        }
+        let Command { action, payload } = &event.command;
+        let result = if *action == actions::OPEN_FILE {
+            return self.open_file(Self::text(payload)?);
+        } else if *action == actions::CLOSE_FILE {
+            self.document = None;
+            self.pending_load = None;
+            self.pending_save = None;
+            self.selected = None;
+            self.error = None;
+            Ok(true)
+        } else if *action == actions::SYNC_COMMENTS {
+            let body: SyncBody = self.document_command(payload)?;
+            self.merge_records(body.records);
+            self.persist().map(|_| true)
+        } else if *action == actions::UPSERT_COMMENT {
+            let body: UpsertBody = self.document_command(payload)?;
+            let d = self.doc_mut();
+            let mut record = body.record;
+            match d.comments.iter_mut().find(|c| c.id == record.id) {
+                Some(existing) => {
+                    if record.anchor_state.is_none() {
+                        record.anchor_state = existing.anchor_state.take();
+                    }
+                    *existing = record;
+                }
+                None => d.comments.insert(0, record),
+            }
+            self.persist().map(|_| true)
+        } else if *action == actions::DELETE_COMMENT {
+            let body: DeleteBody = self.document_command(payload)?;
+            let d = self.doc_mut();
+            let before = d.comments.len();
+            d.comments.retain(|c| c.id != body.id);
+            if d.comments.len() == before {
+                return Err(format!("댓글 `{}` 이 없음", body.id));
+            }
+            if self.selected.as_deref() == Some(body.id.as_str()) {
+                self.selected = None;
+            }
+            self.persist().map(|_| true)
+        } else if *action == actions::REPORT_ANCHORS {
+            let body: ReportBody = self.document_command(payload)?;
+            if self.apply_reports(&body.statuses) {
+                self.persist().map(|_| true)
+            } else {
+                Ok(false)
+            }
+        } else if *action == actions::SELECT_COMMENT {
+            let id = Self::text(payload)?.trim();
+            self.selected = (!id.is_empty()).then(|| id.to_string());
+            Ok(true)
+        } else {
+            Err(format!("알 수 없는 명령 `{}`", action.0))
+        };
+        match result {
+            Ok(true) => Ok(self.rebuild_view()),
+            Ok(false) => Ok(vec![]),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn handle_result(&mut self, result: WorkResult) -> Effects {
+        let request = Some(result.request);
+        if request == self.pending_load {
+            self.pending_load = None;
+            match result.outcome {
+                Ok(WorkValue::Data(data)) => match data.downcast::<Loaded>() {
+                    Ok(l) => {
+                        let l = *l;
+                        self.next_token += 1;
+                        self.selected = None;
+                        self.error = None;
+                        self.pending_save = None;
+                        self.document = Some(OpenDocument {
+                            path: l.path,
+                            token: self.next_token,
+                            content_hash: l.content_hash,
+                            store: l.store,
+                            location: l.location,
+                            comments: l.file.map(|f| f.comments).unwrap_or_default(),
+                        });
+                    }
+                    Err(_) => self.error = Some("열기 결과 타입이 맞지 않음".to_string()),
+                },
+                Ok(_) => self.error = Some("열기 결과 종류가 맞지 않음".to_string()),
+                Err(e) => self.error = Some(e),
+            }
+            Ok(self.rebuild_view())
+        } else if request == self.pending_save {
+            self.pending_save = None;
+            match result.outcome {
+                Ok(WorkValue::Data(data)) if data.is::<Saved>() => {
+                    // 저장 성공이 이전 저장 오류를 지운다.
+                    if self
+                        .error
+                        .as_deref()
+                        .is_some_and(|e| e.starts_with("저장 실패"))
+                    {
+                        self.error = None;
+                        return Ok(self.rebuild_view());
+                    }
+                    Ok(vec![])
+                }
+                Ok(_) => {
+                    self.error = Some("저장 실패: 결과 타입이 맞지 않음".to_string());
+                    Ok(self.rebuild_view())
+                }
+                Err(e) => {
+                    self.error = Some(format!("저장 실패: {e}"));
+                    Ok(self.rebuild_view())
+                }
+            }
+        } else {
+            // 대체됐거나 이미 소비한 요청: 상태를 바꾸지 않는다.
+            Ok(vec![])
+        }
+    }
+
+    fn view_state(&self, surface: SurfaceId) -> Result<&ViewState, ModuleError> {
+        if surface == SURFACE_MAIN {
+            Ok(&self.view)
+        } else {
+            Err(format!("표면 `{}` 이 없음", surface.0))
+        }
+    }
+
+    fn stop(&mut self) -> Result<(), ModuleError> {
+        if let Some(mut w) = self.worker.take() {
+            w.close();
+        }
+        self.pending_load = None;
+        self.pending_save = None;
+        Ok(())
+    }
+}
+
+/// 문서 경로가 같은지(정규화 후) 비교한다. 테스트와 어댑터에서 쓴다.
+pub fn same_document(a: &Path, b: &Path) -> bool {
+    match (store::normalize(a), store::normalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;

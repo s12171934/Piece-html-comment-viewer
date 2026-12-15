@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/module-api",
+    "crates/module-host",
+    "crates/html-review",
+    "crates/html-review-webview",
+    "crates/html-review-harness",
+]
+
+[workspace.package]
+edition = "2021"
+publish = false
+license = "MIT"

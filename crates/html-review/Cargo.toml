@@ -1,0 +1,16 @@
+[package]
+name = "html-review"
+version = "0.1.0"
+description = "HTML 리뷰 기능 라이브러리: ModuleFactory/Module 구현, 댓글 모델과 저장소(AppKit 비의존)"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+module-api = { path = "../module-api" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+module-host = { path = "../module-host" }

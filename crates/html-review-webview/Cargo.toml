@@ -1,0 +1,20 @@
+[package]
+name = "html-review-webview"
+version = "0.1.0"
+description = "HTML 리뷰 모듈의 AppKit 뷰 어댑터: WKWebView + SitePing 위젯 브리지 + 댓글 목록 (macOS 전용)"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+module-api = { path = "../module-api" }
+html-review = { path = "../html-review" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSGeometry", "NSArray", "NSObject", "NSValue", "NSAttributedString", "NSDictionary", "NSThread"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSSplitView", "NSStackView", "NSScrollView", "NSTextField", "NSButton", "NSControl", "NSResponder", "NSColor", "NSFont", "NSLayoutConstraint", "NSClipView", "NSText", "NSButtonCell", "NSCell", "NSUserInterfaceLayout", "NSLayoutAnchor", "NSGraphics", "NSActionCell", "NSBox"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKUserScript", "WKScriptMessage", "WKScriptMessageHandler", "WKNavigation", "WKPreferences", "objc2-app-kit", "block2"] }

@@ -1,0 +1,11 @@
+//! mac-module-shell 의 `shell-core` 가 맡을 일 중 이 저장소의 하네스와 테스트에 필요한
+//! 최소한만 구현한다: 등록 선언 검증, `modules/<ModuleId>/` 설정 범위, 활성화 ID 를 고정한
+//! 결과 통로. AppKit 타입을 쓰지 않는다.
+
+pub mod results;
+pub mod settings;
+pub mod validate;
+
+pub use results::{HostResultSink, ResultQueue};
+pub use settings::{validate_setting_key, FileSettings, MemorySettings};
+pub use validate::validate_descriptor;

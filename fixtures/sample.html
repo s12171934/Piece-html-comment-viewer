@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HTML 리뷰 픽스처</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; max-width: 860px; margin: 40px auto; padding: 0 16px; line-height: 1.6; color: #222; }
+  h1 { margin-bottom: 4px; }
+  .meta { color: #666; font-size: 14px; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 24px 0; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px; background: #fff; cursor: grab; transition: box-shadow .15s, opacity .15s; }
+  .card h3 { margin: 0 0 6px; display: flex; align-items: center; gap: 6px; }
+  .card .handle { color: #999; font-size: 14px; user-select: none; }
+  .card.dragging { opacity: .4; }
+  .card.drop-target { box-shadow: 0 0 0 2px #2563eb; }
+  .card-tools { display: flex; gap: 8px; align-items: center; font-size: 13px; color: #555; }
+  .card-tools button { padding: 4px 10px; border: 1px solid #ccc; border-radius: 6px; background: #fff; cursor: pointer; }
+  button#primary-action { padding: 8px 16px; border-radius: 6px; border: 0; background: #2563eb; color: #fff; }
+  .dyn { border: 1px dashed #bbb; border-radius: 8px; padding: 12px; margin: 12px 0; }
+  .dyn h3 { margin: 0 0 8px; font-size: 15px; }
+  .dyn-box { border: 1px solid #f59e0b; background: #fffbeb; border-radius: 6px; padding: 10px; margin-top: 8px; }
+  .dyn-box.plain { border-color: #a78bfa; background: #f5f3ff; }
+  .notice { border: 1px solid #60a5fa; background: #eff6ff; border-radius: 6px; padding: 6px 10px; margin: 6px 0; }
+  .tick { color: #888; font-size: 12px; }
+  #status { margin-top: 32px; padding: 12px; background: #f4f4f5; border-radius: 6px; font-size: 13px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <h1>리뷰 대상 샘플 문서</h1>
+  <p class="meta">HTML 리뷰 하네스 실측용 픽스처입니다(/tmp/…/demo/sample.html 에서 CDN 위젯 import 를 뺀 사본). 위젯과 저장은 하네스가 주입합니다.</p>
+
+  <h2>목록</h2>
+  <ul>
+    <li>첫 번째 항목: 설치 절차 요약</li>
+    <li>두 번째 항목: 설정 파일 위치</li>
+    <li>세 번째 항목: 권한 요청 흐름</li>
+    <li>네 번째 항목: 오류 메시지 정리</li>
+    <li>다섯 번째 항목: 배포 체크리스트</li>
+  </ul>
+
+  <h2>카드 (드래그로 순서 변경)</h2>
+  <div class="card-tools" data-siteping-ignore="true">
+    <span id="order-label">현재 순서: -</span>
+    <button type="button" id="shuffle">섞기</button>
+    <button type="button" id="reset-order">원래 순서로</button>
+  </div>
+  <div class="cards" id="cards">
+    <div class="card" draggable="true" data-card="A" data-feedback-anchor="card-A"><h3><span class="handle">⠿</span>카드 A</h3><p>사과 재고는 120개입니다.</p></div>
+    <div class="card" draggable="true" data-card="B" data-feedback-anchor="card-B"><h3><span class="handle">⠿</span>카드 B</h3><p>바나나 재고는 45개입니다.</p></div>
+    <div class="card" draggable="true" data-card="C" data-feedback-anchor="card-C"><h3><span class="handle">⠿</span>카드 C</h3><p>체리 재고는 8개입니다.</p></div>
+    <div class="card" draggable="true" data-card="D" data-feedback-anchor="card-D"><h3><span class="handle">⠿</span>카드 D</h3><p>두리안 재고는 0개입니다.</p></div>
+    <div class="card" draggable="true" data-card="E" data-feedback-anchor="card-E"><h3><span class="handle">⠿</span>카드 E</h3><p>엘더베리 재고는 300개입니다.</p></div>
+    <div class="card" draggable="true" data-card="F" data-feedback-anchor="card-F"><h3><span class="handle">⠿</span>카드 F</h3><p>무화과 재고는 17개입니다.</p></div>
+  </div>
+
+  <p>이 문단에는 id 가 없습니다. 문단 텍스트 일부를 수정한 뒤 다시 열어 재매칭이 되는지 확인하는 용도입니다.</p>
+
+  <button id="primary-action">id 있는 버튼</button>
+
+  <h2>동적 영역 (JS 로 생겼다 없어지는 요소)</h2>
+
+  <div class="dyn">
+    <h3>1. 버튼으로 생성/제거 (DOM 에서 완전히 삭제)</h3>
+    <div class="card-tools" data-siteping-ignore="true">
+      <button type="button" id="toggle-keyed">앵커키 있는 박스 토글</button>
+      <button type="button" id="toggle-plain">앵커키 없는 박스 토글</button>
+      <span id="mount-state">상태: -</span>
+    </div>
+    <div id="mount-keyed"></div>
+    <div id="mount-plain"></div>
+  </div>
+
+  <div class="dyn">
+    <h3>2. display:none 토글 (DOM 에 남아 있고 숨김만)</h3>
+    <div class="card-tools" data-siteping-ignore="true">
+      <button type="button" id="toggle-hidden">숨김 토글</button>
+      <span id="hidden-state">상태: 보임</span>
+    </div>
+    <div class="dyn-box" id="hide-me" data-feedback-anchor="dyn-hidden">숨김 토글 대상 박스입니다. 배송 지연 안내 문구.</div>
+  </div>
+
+  <div class="dyn">
+    <h3>3. 주기적 재렌더 (3초마다 innerHTML 로 노드를 새로 만듦, 순서도 회전)</h3>
+    <div class="card-tools" data-siteping-ignore="true">
+      <button type="button" id="toggle-rerender">재렌더 일시정지</button>
+      <span class="tick" id="rerender-tick">렌더 0회</span>
+    </div>
+    <div id="notices"></div>
+  </div>
+
+  
+
+  <script>
+    // 카드 드래그 재정렬. 순서는 localStorage 에 남겨 새로고침 뒤에도 유지한다(재매칭 확인용).
+    (function () {
+      const KEY = "demo_card_order";
+      const box = document.getElementById("cards");
+      const label = document.getElementById("order-label");
+      const ORIGINAL = [...box.children].map((c) => c.dataset.card);
+      const cards = () => [...box.querySelectorAll(".card")];
+      const current = () => cards().map((c) => c.dataset.card);
+      const save = () => {
+        try { localStorage.setItem(KEY, JSON.stringify(current())); } catch (e) {}
+        label.textContent = "현재 순서: " + current().join(" ");
+      };
+      const apply = (order) => {
+        const map = Object.fromEntries(cards().map((c) => [c.dataset.card, c]));
+        order.forEach((k) => map[k] && box.appendChild(map[k]));
+        save();
+      };
+      try {
+        const saved = JSON.parse(localStorage.getItem(KEY) || "null");
+        if (Array.isArray(saved)) apply(saved); else save();
+      } catch (e) { save(); }
+
+      let dragged = null;
+      box.addEventListener("dragstart", (e) => {
+        dragged = e.target.closest(".card");
+        if (!dragged) return;
+        dragged.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", dragged.dataset.card);
+      });
+      box.addEventListener("dragover", (e) => {
+        const over = e.target.closest(".card");
+        if (!dragged || !over || over === dragged) return;
+        e.preventDefault();
+        cards().forEach((c) => c.classList.toggle("drop-target", c === over));
+      });
+      box.addEventListener("drop", (e) => {
+        const over = e.target.closest(".card");
+        if (!dragged || !over || over === dragged) return;
+        e.preventDefault();
+        const list = cards();
+        const before = list.indexOf(dragged) > list.indexOf(over) ? over : over.nextSibling;
+        box.insertBefore(dragged, before);
+        save();
+      });
+      box.addEventListener("dragend", () => {
+        cards().forEach((c) => c.classList.remove("dragging", "drop-target"));
+        dragged = null;
+      });
+      document.getElementById("shuffle").addEventListener("click", () => {
+        const o = current();
+        for (let i = o.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [o[i], o[j]] = [o[j], o[i]]; }
+        apply(o);
+      });
+      document.getElementById("reset-order").addEventListener("click", () => apply(ORIGINAL));
+    })();
+  </script>
+
+  <script>
+    // 동적 영역. 상태는 저장하지 않는다: 새로고침하면 1번 박스는 없는 상태로 시작한다(늦게 나타나는 요소 시험).
+    (function () {
+      const $ = (id) => document.getElementById(id);
+      const mountState = () => {
+        $("mount-state").textContent = "상태: 키 박스 " + ($("mount-keyed").firstChild ? "있음" : "없음")
+          + " / 키 없는 박스 " + ($("mount-plain").firstChild ? "있음" : "없음");
+      };
+      $("toggle-keyed").addEventListener("click", () => {
+        const m = $("mount-keyed");
+        if (m.firstChild) m.replaceChildren();
+        else m.innerHTML = '<div class="dyn-box" data-feedback-anchor="dyn-keyed">앵커키 있는 동적 박스입니다. 환불 정책 요약 문구.</div>';
+        mountState();
+      });
+      $("toggle-plain").addEventListener("click", () => {
+        const m = $("mount-plain");
+        if (m.firstChild) m.replaceChildren();
+        else m.innerHTML = '<div class="dyn-box plain">앵커키 없는 동적 박스입니다. 교환 절차 요약 문구.</div>';
+        mountState();
+      });
+      mountState();
+
+      $("toggle-hidden").addEventListener("click", () => {
+        const el = $("hide-me");
+        el.style.display = el.style.display === "none" ? "" : "none";
+        $("hidden-state").textContent = "상태: " + (el.style.display === "none" ? "숨김" : "보임");
+      });
+
+      const items = [
+        { k: "n1", t: "공지 1: 서버 점검은 토요일 02시입니다." },
+        { k: "n2", t: "공지 2: 신규 요금제가 다음 달 적용됩니다." },
+        { k: "n3", t: "공지 3: 고객센터 운영시간이 변경됩니다." },
+      ];
+      let n = 0, paused = false;
+      const render = () => {
+        const rot = items.slice(n % 3).concat(items.slice(0, n % 3));
+        $("notices").innerHTML = rot.map((it) => '<div class="notice" data-feedback-anchor="notice-' + it.k + '">' + it.t + "</div>").join("");
+        n++;
+        $("rerender-tick").textContent = "렌더 " + n + "회";
+      };
+      render();
+      setInterval(() => { if (!paused) render(); }, 3000);
+      $("toggle-rerender").addEventListener("click", (e) => {
+        paused = !paused;
+        e.target.textContent = paused ? "재렌더 재개" : "재렌더 일시정지";
+      });
+    })();
+  </script>
+
+</body>
+</html>
