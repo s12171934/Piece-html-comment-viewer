@@ -6,7 +6,7 @@ use crate::{
     },
     store::{self, AppDataStore, CommentStore, SidecarStore},
     time::now_iso,
-    view::{CommentRow, DocumentView, HtmlReviewViewState},
+    view::{CommentRow, DocumentView, HtmlReviewViewState, PageRequest, PageRequestKind},
 };
 use module_api::*;
 use serde::Deserialize;
@@ -38,8 +38,16 @@ pub mod actions {
     pub const REPORT_ANCHORS: ActionId = ActionId("report-anchors");
     /// `Text`: 댓글 ID, 빈 문자열이면 선택 해제.
     pub const SELECT_COMMENT: ActionId = ActionId("select-comment");
+    /// `Empty`: 사이드바 "새 댓글". 주석 모드가 아니면 시작, 주석 모드면 취소를 요청한다.
+    pub const TOGGLE_ANNOTATION: ActionId = ActionId("toggle-annotation");
+    /// `Empty`: 사이드바 "핀 숨기기/표시". 페이지의 핀 표시를 뒤집는다.
+    pub const TOGGLE_MARKERS: ActionId = ActionId("toggle-markers");
+    /// `Empty`: 사이드바 "상세 패널". 위젯 패널(필터·답글·해결·삭제)을 연다.
+    pub const OPEN_PANEL: ActionId = ActionId("open-panel");
+    /// `Text`: `{"token", "active": bool}` — 페이지의 주석 모드 시작·끝 보고.
+    pub const REPORT_ANNOTATION: ActionId = ActionId("report-annotation");
 
-    pub const ALL: [ActionId; 7] = [
+    pub const ALL: [ActionId; 11] = [
         OPEN_FILE,
         CLOSE_FILE,
         SYNC_COMMENTS,
@@ -47,6 +55,10 @@ pub mod actions {
         DELETE_COMMENT,
         REPORT_ANCHORS,
         SELECT_COMMENT,
+        TOGGLE_ANNOTATION,
+        TOGGLE_MARKERS,
+        OPEN_PANEL,
+        REPORT_ANNOTATION,
     ];
 }
 
@@ -143,6 +155,14 @@ impl ModuleFactory for HtmlReviewFactory {
                 view_action(actions::DELETE_COMMENT, "댓글 삭제", PayloadKind::Text),
                 view_action(actions::REPORT_ANCHORS, "앵커 상태 보고", PayloadKind::Text),
                 view_action(actions::SELECT_COMMENT, "댓글 선택", PayloadKind::Text),
+                view_action(actions::TOGGLE_ANNOTATION, "새 댓글", PayloadKind::Empty),
+                view_action(actions::TOGGLE_MARKERS, "핀 표시 전환", PayloadKind::Empty),
+                view_action(actions::OPEN_PANEL, "상세 패널 열기", PayloadKind::Empty),
+                view_action(
+                    actions::REPORT_ANNOTATION,
+                    "주석 모드 보고",
+                    PayloadKind::Text,
+                ),
             ],
             // 앱 메뉴 "파일 닫기". 사이드바 항목을 만들지 않는다(계약 "명령과 탐색").
             bindings: vec![Binding::Menu(Command {
@@ -299,6 +319,11 @@ pub struct HtmlReviewModule {
     document: Option<OpenDocument>,
     selected: Option<String>,
     error: Option<String>,
+    /// 페이지가 보고한 주석 모드.
+    annotating: bool,
+    markers_visible: bool,
+    next_page_request: u64,
+    page_request: Option<PageRequest>,
     view: HtmlReviewViewState,
 }
 
@@ -319,6 +344,10 @@ struct UpsertBody {
 #[derive(Deserialize)]
 struct DeleteBody {
     id: String,
+}
+#[derive(Deserialize)]
+struct AnnotationBody {
+    active: bool,
 }
 #[derive(Deserialize)]
 struct ReportBody {
@@ -346,6 +375,10 @@ impl HtmlReviewModule {
             document: None,
             selected: None,
             error: None,
+            annotating: false,
+            markers_visible: true,
+            next_page_request: 0,
+            page_request: None,
             view: HtmlReviewViewState::default(),
         }
     }
@@ -410,6 +443,9 @@ impl HtmlReviewModule {
             selected: self.selected.clone(),
             error: self.error.clone(),
             show_missing_targets: show_missing,
+            annotating: self.annotating,
+            markers_visible: self.markers_visible,
+            page_request: self.page_request,
         };
         vec![HostEffect::Invalidate(SURFACE_MAIN)]
     }
@@ -457,6 +493,26 @@ impl HtmlReviewModule {
             Some(_) => Err("다른 문서에서 온 명령".to_string()),
             None => Err("열린 문서가 없음".to_string()),
         }
+    }
+
+    /// 열린 문서가 있으면 페이지 조작 요청을 새 번호로 남긴다.
+    fn request_page(&mut self, kind: PageRequestKind) -> Result<bool, ModuleError> {
+        if self.document.is_none() {
+            return Err("열린 문서가 없음".to_string());
+        }
+        self.next_page_request += 1;
+        self.page_request = Some(PageRequest {
+            seq: self.next_page_request,
+            kind,
+        });
+        Ok(true)
+    }
+
+    /// 문서를 새로 열거나 닫으면 페이지 상태(주석 모드·핀 표시·남은 요청)를 처음으로 돌린다.
+    fn reset_page_state(&mut self) {
+        self.annotating = false;
+        self.markers_visible = true;
+        self.page_request = None;
     }
 
     fn doc_mut(&mut self) -> &mut OpenDocument {
@@ -559,7 +615,32 @@ impl Module for HtmlReviewModule {
             self.pending_save = None;
             self.selected = None;
             self.error = None;
+            self.reset_page_state();
             Ok(true)
+        } else if *action == actions::TOGGLE_ANNOTATION {
+            // 상태는 페이지 보고(`report-annotation`)로만 바뀐다. 여기서는 요청만 남긴다.
+            let kind = if self.annotating {
+                PageRequestKind::CancelAnnotation
+            } else {
+                PageRequestKind::StartAnnotation
+            };
+            self.request_page(kind)
+        } else if *action == actions::TOGGLE_MARKERS {
+            if self.document.is_none() {
+                return Err("열린 문서가 없음".to_string());
+            }
+            self.markers_visible = !self.markers_visible;
+            Ok(true)
+        } else if *action == actions::OPEN_PANEL {
+            self.request_page(PageRequestKind::OpenPanel)
+        } else if *action == actions::REPORT_ANNOTATION {
+            let body: AnnotationBody = self.document_command(payload)?;
+            if self.annotating == body.active {
+                Ok(false)
+            } else {
+                self.annotating = body.active;
+                Ok(true)
+            }
         } else if *action == actions::SYNC_COMMENTS {
             let body: SyncBody = self.document_command(payload)?;
             self.merge_records(body.records);
@@ -620,6 +701,7 @@ impl Module for HtmlReviewModule {
                     Ok(l) => {
                         let l = *l;
                         self.next_token += 1;
+                        self.reset_page_state();
                         self.selected = None;
                         self.error = None;
                         self.pending_save = None;

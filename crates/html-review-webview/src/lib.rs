@@ -7,7 +7,7 @@
 //!
 //! 페이지 메시지 해석과 주입 스크립트 생성은 플랫폼과 무관해 어디서나 테스트한다.
 
-use html_review::{actions, DocumentView};
+use html_review::{actions, DocumentView, PageRequestKind};
 use module_api::{ActionId, Command, Payload};
 use serde::Deserialize;
 
@@ -18,7 +18,7 @@ pub mod view_api;
 #[cfg(target_os = "macos")]
 pub use surface::{HtmlReviewSurface, HtmlReviewViewFactory};
 
-/// 포크(feat/marker-status)에서 빌드한 SitePing 위젯 IIFE. 출처는 THIRD_PARTY_NOTICES.md.
+/// 포크(feat/sidebar-controls-trim)에서 빌드한 SitePing 위젯 IIFE. 출처는 THIRD_PARTY_NOTICES.md.
 pub const SITEPING_WIDGET_JS: &str = include_str!("../assets/siteping-widget.global.js");
 /// 페이지 안의 SitepingStore 구현과 네이티브 연결.
 pub const BRIDGE_JS: &str = include_str!("../assets/bridge.js");
@@ -43,15 +43,34 @@ impl Default for Identity {
     }
 }
 
-/// 문서 시작 시 주입할 스크립트: 토큰·작성자·저장된 댓글.
-pub fn init_script(doc: &DocumentView, identity: &Identity) -> String {
+/// 문서 시작 시 주입할 스크립트: 토큰·작성자·저장된 댓글·핀 표시 초기값.
+pub fn init_script(doc: &DocumentView, identity: &Identity, markers_visible: bool) -> String {
     let init = serde_json::json!({
         "token": doc.token,
         "projectName": PROJECT_NAME,
         "identity": { "name": identity.name, "email": identity.email },
         "records": doc.records,
+        "markersVisible": markers_visible,
     });
     format!("window.__HTML_REVIEW_INIT__ = {init};")
+}
+
+/// 페이지 조작 요청을 실행할 스크립트(브리지 `window.__htmlReview`).
+pub fn page_request_script(kind: PageRequestKind) -> &'static str {
+    match kind {
+        PageRequestKind::StartAnnotation => {
+            "window.__htmlReview && window.__htmlReview.startAnnotation();"
+        }
+        PageRequestKind::CancelAnnotation => {
+            "window.__htmlReview && window.__htmlReview.cancelAnnotation();"
+        }
+        PageRequestKind::OpenPanel => "window.__htmlReview && window.__htmlReview.openPanel();",
+    }
+}
+
+/// 핀 표시를 적용할 스크립트.
+pub fn markers_visible_script(visible: bool) -> String {
+    format!("window.__htmlReview && window.__htmlReview.setMarkersVisible({visible});")
 }
 
 #[derive(Deserialize)]
@@ -63,11 +82,12 @@ struct PageMessage {
 /// 페이지가 보낸 메시지(`{"action", "payload"}` JSON 문자열)를 명령으로 바꾼다. 페이지가 보낼 수
 /// 있는 명령만 받는다(`open-file` 같은 명령은 거절).
 pub fn parse_page_message(body: &str) -> Result<Command, String> {
-    const FROM_PAGE: [ActionId; 4] = [
+    const FROM_PAGE: [ActionId; 5] = [
         actions::SYNC_COMMENTS,
         actions::UPSERT_COMMENT,
         actions::DELETE_COMMENT,
         actions::REPORT_ANCHORS,
+        actions::REPORT_ANNOTATION,
     ];
     let msg: PageMessage =
         serde_json::from_str(body).map_err(|e| format!("페이지 메시지 형식 오류: {e}"))?;
@@ -95,6 +115,13 @@ mod tests {
         assert!(c.action == actions::REPORT_ANCHORS);
         assert!(matches!(c.payload, Payload::Text(ref t) if t.contains("statuses")));
         assert!(parse_page_message(r#"{"action":"open-file","payload":"/etc/passwd"}"#).is_err());
+        // 사이드바 버튼 명령은 페이지가 보낼 수 없다.
+        assert!(parse_page_message(r#"{"action":"toggle-markers","payload":""}"#).is_err());
+        let a = parse_page_message(
+            r#"{"action":"report-annotation","payload":"{\"token\":1,\"active\":true}"}"#,
+        )
+        .unwrap();
+        assert!(a.action == actions::REPORT_ANNOTATION);
         assert!(parse_page_message("not json").is_err());
     }
 
@@ -112,7 +139,7 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let s = init_script(&doc, &Identity::default());
+        let s = init_script(&doc, &Identity::default(), false);
         let json = s
             .strip_prefix("window.__HTML_REVIEW_INIT__ = ")
             .unwrap()
@@ -122,6 +149,7 @@ mod tests {
         assert_eq!(v["token"], 42);
         assert_eq!(v["records"][0]["id"], "fb-1");
         assert_eq!(v["projectName"], PROJECT_NAME);
+        assert_eq!(v["markersVisible"], false);
     }
 
     #[test]
@@ -132,5 +160,19 @@ mod tests {
             "포크 위젯(markers:status) 이어야 함"
         );
         assert!(BRIDGE_JS.contains("markers:status") && BRIDGE_JS.contains(MESSAGE_HANDLER_NAME));
+        // 사이드바 제어용 포크 API(showFab, elementInspector, startAnnotation…)를 쓴다.
+        for api in [
+            "startAnnotation",
+            "cancelAnnotation",
+            "setMarkersVisible",
+            "elementInspector",
+        ] {
+            assert!(SITEPING_WIDGET_JS.contains(api), "위젯에 {api} 없음");
+            assert!(BRIDGE_JS.contains(api), "브리지에 {api} 없음");
+        }
+        assert!(
+            !SITEPING_WIDGET_JS.contains("html2canvas"),
+            "경량화한 위젯이어야 함"
+        );
     }
 }

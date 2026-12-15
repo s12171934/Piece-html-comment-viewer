@@ -180,11 +180,14 @@ fn log_state(s: &HtmlReviewViewState) {
         .map(|d| d.path.display().to_string())
         .unwrap_or_else(|| "-".into());
     eprintln!(
-        "[harness] 상태 rev={} 문서={} 댓글={} 대상없음={} 오류={}",
+        "[harness] 상태 rev={} 문서={} 댓글={} 대상없음={} 주석모드={} 핀표시={} 요청={:?} 오류={}",
         s.revision,
         doc,
         s.comments.len(),
         s.missing_count,
+        s.annotating,
+        s.markers_visible,
+        s.page_request.map(|r| (r.seq, r.kind)),
         s.error.as_deref().unwrap_or("-")
     );
     for row in &s.comments {

@@ -15,4 +15,4 @@ pub use module::{
     SURFACE_MAIN,
 };
 pub use store::{AppDataStore, CommentStore, SidecarStore, StoreKind};
-pub use view::{CommentRow, DocumentView, HtmlReviewViewState};
+pub use view::{CommentRow, DocumentView, HtmlReviewViewState, PageRequest, PageRequestKind};

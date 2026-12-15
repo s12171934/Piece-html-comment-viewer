@@ -208,6 +208,10 @@
       // 포크 옵션: data-feedback-anchor 키를 기록한 댓글은 그 키로만 복원한다. 키가 사라지면
       // 비슷한 다른 요소로 옮기지 않고 핀을 숨기며 markers:status 가 missing 을 보고한다.
       strictAnchorKey: true,
+      // 핀 조작은 네이티브 사이드바가 맡는다: 플로팅 버튼을 그리지 않고, 새 댓글 모드에서
+      // 개발자도구식 요소 강조를 켠다.
+      showFab: false,
+      elementInspector: true,
       getPageScope: function () { return { url: SCOPE_URL, urlPattern: null }; },
       identity: INIT.identity,
       onError: function (e) { console.error("[html-review] 위젯 오류", e); },
@@ -215,7 +219,25 @@
     widget.on("markers:status", function (statuses) {
       post("report-anchors", { statuses: statuses });
     });
-    window.__htmlReview = { widget: widget, store: store, select: select, records: function () { return records; } };
+    // 주석 모드의 시작·끝(사이드바 버튼, Esc, 입력 팝업 저장·취소 어느 경로든)을 보고해
+    // 사이드바 버튼 상태를 맞춘다.
+    widget.on("annotation:start", function () {
+      post("report-annotation", { active: true });
+    });
+    widget.on("annotation:end", function () {
+      post("report-annotation", { active: false });
+    });
+    if (INIT.markersVisible === false) widget.setMarkersVisible(false);
+    window.__htmlReview = {
+      widget: widget,
+      store: store,
+      select: select,
+      records: function () { return records; },
+      startAnnotation: function () { return widget.startAnnotation(); },
+      cancelAnnotation: function () { widget.cancelAnnotation(); },
+      setMarkersVisible: function (visible) { widget.setMarkersVisible(!!visible); },
+      openPanel: function () { widget.open(); },
+    };
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);

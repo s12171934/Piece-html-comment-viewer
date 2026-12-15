@@ -724,3 +724,69 @@ fn piece_manifest_matches_module_declaration() {
         .all(|p| !p.is_empty() && p != "." && p != ".."));
     assert!(fs::metadata(repo.join(entry)).unwrap().is_file());
 }
+
+fn report_annotation(h: &mut Harness, active: bool) -> Effects {
+    let token = h.token();
+    h.text(
+        actions::REPORT_ANNOTATION,
+        serde_json::json!({ "token": token, "active": active }).to_string(),
+    )
+}
+
+#[test]
+fn sidebar_controls_drive_the_page_through_requests() {
+    let mut h = Harness::new("sidebar", &[]);
+    // 문서가 없으면 페이지 조작 명령은 거절된다.
+    assert!(h.act(actions::TOGGLE_ANNOTATION, Payload::Empty).is_err());
+    assert!(h.act(actions::TOGGLE_MARKERS, Payload::Empty).is_err());
+    let path = h.html("s.html");
+    h.text(actions::OPEN_FILE, path.display().to_string())
+        .unwrap();
+    h.pump(1);
+    assert!(!h.state().annotating && h.state().markers_visible);
+    assert_eq!(h.state().page_request, None);
+
+    // 새 댓글: 시작 요청만 남고, 상태는 페이지 보고 전까지 그대로다.
+    assert!(invalidates(
+        &h.act(actions::TOGGLE_ANNOTATION, Payload::Empty)
+    ));
+    let first = h.state().page_request.unwrap();
+    assert_eq!(first.kind, PageRequestKind::StartAnnotation);
+    assert!(!h.state().annotating);
+
+    assert!(invalidates(&report_annotation(&mut h, true)));
+    assert!(h.state().annotating);
+    // 같은 보고는 다시 그리지 않는다.
+    assert!(report_annotation(&mut h, true).unwrap().is_empty());
+
+    // 주석 모드에서 누르면 취소 요청(새 번호).
+    h.act(actions::TOGGLE_ANNOTATION, Payload::Empty).unwrap();
+    let second = h.state().page_request.unwrap();
+    assert_eq!(second.kind, PageRequestKind::CancelAnnotation);
+    assert!(second.seq > first.seq);
+
+    // 페이지에서 Esc 로 끝나도 보고 하나로 버튼 상태가 돌아온다.
+    report_annotation(&mut h, false).unwrap();
+    assert!(!h.state().annotating);
+
+    // 핀 표시 전환과 상세 패널.
+    h.act(actions::TOGGLE_MARKERS, Payload::Empty).unwrap();
+    assert!(!h.state().markers_visible);
+    h.act(actions::OPEN_PANEL, Payload::Empty).unwrap();
+    assert_eq!(
+        h.state().page_request.unwrap().kind,
+        PageRequestKind::OpenPanel
+    );
+
+    // 다른 문서 토큰의 보고는 거절된다.
+    let stale = serde_json::json!({ "token": h.token() + 9, "active": true }).to_string();
+    assert!(h.text(actions::REPORT_ANNOTATION, stale).is_err());
+
+    // 다시 열면 페이지 상태가 처음으로 돌아간다.
+    report_annotation(&mut h, true).unwrap();
+    h.text(actions::OPEN_FILE, path.display().to_string())
+        .unwrap();
+    h.pump(1);
+    let s = h.state();
+    assert!(!s.annotating && s.markers_visible && s.page_request.is_none());
+}

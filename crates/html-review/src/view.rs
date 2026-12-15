@@ -20,6 +20,27 @@ pub struct HtmlReviewViewState {
     pub error: Option<String>,
     /// 설정 `showMissingTargets`.
     pub show_missing_targets: bool,
+    /// 페이지가 주석(새 댓글) 모드인지. 페이지 보고로만 바뀐다(Esc 로 끝나도 반영).
+    pub annotating: bool,
+    /// 페이지의 핀을 보일지. 어댑터는 값이 바뀌면 페이지에 적용하고, 문서를 열 때 초기값으로 넘긴다.
+    pub markers_visible: bool,
+    /// 마지막 페이지 조작 요청. 어댑터는 `seq` 가 바뀔 때 한 번 실행한다.
+    pub page_request: Option<PageRequest>,
+}
+
+/// 페이지에서 한 번 실행할 조작.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageRequest {
+    /// 모듈 안에서 증가하는 번호. 같은 요청을 두 번 실행하지 않게 한다.
+    pub seq: u64,
+    pub kind: PageRequestKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageRequestKind {
+    StartAnnotation,
+    CancelAnnotation,
+    OpenPanel,
 }
 
 /// 열린 문서.
