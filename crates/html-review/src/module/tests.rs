@@ -723,6 +723,16 @@ fn piece_manifest_matches_module_declaration() {
         .split('/')
         .all(|p| !p.is_empty() && p != "." && p != ".."));
     assert!(fs::metadata(repo.join(entry)).unwrap().is_file());
+    // 보드는 runtimeBuild.manifestPath 의 Cargo.toml 을 `cargo build --lib` 해 cdylib 을 장착한다.
+    let build = v["runtimeBuild"]["manifestPath"]
+        .as_str()
+        .expect("runtimeBuild.manifestPath");
+    assert!(build.split('/').last() == Some("Cargo.toml"));
+    assert!(build
+        .split('/')
+        .all(|p| !p.is_empty() && p != "." && p != ".."));
+    let cargo = fs::read_to_string(repo.join(build)).unwrap();
+    assert!(cargo.contains("crate-type = [\"cdylib\"]"));
 }
 
 fn report_annotation(h: &mut Harness, active: bool) -> Effects {

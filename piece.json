@@ -2,9 +2,11 @@
   "schemaVersion": 1,
   "id": "mac-html-review",
   "title": "HTML 리뷰",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "entryPoint": "crates/html-review/src/lib.rs",
-  "runtimeArtifact": "dist/piece-runtime.dylib",
+  "runtimeBuild": {
+    "manifestPath": "crates/peace-piece-runtime/Cargo.toml"
+  },
   "presentation": {
     "sidebar": {
       "icon": "doc.text.magnifyingglass",
