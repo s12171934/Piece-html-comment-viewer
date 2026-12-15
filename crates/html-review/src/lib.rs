@@ -15,7 +15,7 @@ pub use layout::PaneLayout;
 pub use model::{AnchorState, AnchorStatus, Annotation, Comment, CommentFile, DocumentMeta, Reply};
 pub use module::{
     actions, open_file_command, set_folder_command, set_layout_command, settings_keys,
-    HtmlReviewFactory, HtmlReviewModule, MODULE_ID, SURFACE_MAIN,
+    HtmlReviewFactory, HtmlReviewModule, MODULE_ID, SIDEBAR_ICON, SURFACE_MAIN,
 };
 pub use store::{AppDataStore, CommentStore, SidecarStore, StoreKind};
 pub use view::{

@@ -7,6 +7,8 @@
 
 #[cfg(target_os = "macos")]
 mod app;
+#[cfg(target_os = "macos")]
+mod board;
 mod options;
 
 fn main() {

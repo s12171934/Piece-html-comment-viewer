@@ -9,7 +9,7 @@
 | 크레이트 | 역할 | AppKit |
 | --- | --- | --- |
 | `crates/module-api` | 모듈 계약(`module-contract.md`)의 Rust 코드 블록을 그대로 옮긴 임시 크레이트. 셸 저장소에 정식 크레이트가 생기면 의존만 바꾼다. | 없음 |
-| `crates/module-host` | 셸 코어 대역: 등록 선언 검증, `modules/<ModuleId>/` 설정 범위(`FileSettings`·`MemorySettings`), 활성화 ID 를 고정한 결과 통로. | 없음 |
+| `crates/module-host` | 셸 코어 대역: 등록 선언 검증, `modules/<ModuleId>/` 설정 범위(`FileSettings`·`MemorySettings`), 활성화 ID 를 고정한 결과 통로, 보드 `piece.json` 해석·검증(`piece`). | 없음 |
 | `crates/html-review` | 기능 라이브러리. `HtmlReviewFactory`/`HtmlReviewModule`, 댓글 모델(SitePing 레코드 형식), `CommentStore`(sidecar·앱 데이터), 뷰 상태 `HtmlReviewViewState`. | 없음 |
 | `crates/html-review-webview` | 뷰 어댑터. WKWebView + 위젯 IIFE·브리지 JS 주입 + `WKScriptMessageHandler` + 3단 배치(파일·웹뷰·댓글, 너비 조절·접기). | macOS |
 | `crates/html-review-harness` | 셸이 없을 때 계약대로 모듈을 띄우는 최소 호스트(바이너리). | macOS |
@@ -22,6 +22,21 @@
 보드는 검증한 커밋의 소스를 풀어 `cargo check`·`cargo build --locked --release --lib --target aarch64-apple-darwin` 으로
 빌드하고 로컬 서명한다. 그래서 `Cargo.lock` 을 함께 커밋해야 하고, 실행 파일은 저장소에 두지 않는다
 (자세한 내용은 `crates/peace-piece-runtime/README.md`).
+
+### 사이드바와 피스 설정(`presentation`)
+
+보드가 표현하는 것만 둔다([사이드바와 피스 설정](../mac-module-shell/docs/module-contract.md#사이드바와-피스-설정)).
+
+| 필드 | 값 | 저장 |
+| --- | --- | --- |
+| `presentation.sidebar.icon` | `doc.text.magnifyingglass`(SF Symbols, `SIDEBAR_ICON`) | 선언 |
+| `presentation.sidebar.visibleByDefault` | `true`. 선언했으므로 보드 설정에 **사이드바에 표시** 스위치가 생긴다 | 스위치 값은 보드가 소유 |
+| `presentation.settings[]` | 모듈 설정 토글 3개(`storeBesideFile`·`showMissingTargets`·`showDomTree`), 키·제목·기본값은 `ModuleDescriptor.settings` 와 같다 | `settings/modules/mac-html-review/<key>` 에 `true`/`false` |
+
+`module_host::piece` 가 보드 규칙(`PieceManifest.isValid`, `PieceToggle.isValid`: 키 금지 문자 `/ \ : NUL`·`.`·`..`·255바이트,
+대소문자 무시 중복, 공백 제목, 버전 세 숫자)을 그대로 검사하고, 테스트가 `piece.json` 의 `presentation` 이
+모듈 선언에서 만든 값(`cargo run -p html-review-piece-runtime --bin piece-presentation` 출력)과 같은지 확인한다.
+사이드바 표시 이름·색, 텍스트·선택 설정은 보드 계약에 없어 두지 않는다(셸 쪽 확장이 필요하다).
 
 페이지 안에서는 포크한 [SitePing](https://github.com/s12171934/siteping) 위젯이 댓글 UI 와 앵커 생성·복원을 맡는다.
 네트워크와 `localStorage` 는 쓰지 않는다. 브리지(`assets/bridge.js`)가 페이지 안에서 `SitepingStore` 를 구현해 변경마다
@@ -94,6 +109,10 @@ cargo run -p html-review-harness -- --folder fixtures
 - 오른쪽 사이드바의 **＋ 새 댓글** → 페이지에서 요소를 클릭하고 내용을 입력해 보낸다.
 - 왼쪽 **폴더 선택…** 은 하네스(셸 대역)가 창에 붙은 시트로 `NSOpenPanel` 을 연다.
 - 오른쪽 목록의 **보기** 는 해당 댓글의 대상 요소로 스크롤한다. 대상이 없으면 행이 빨간색 **⚠ 대상 요소 없음** 이다.
+- 창 왼쪽 열은 **보드 대역**이다. 보드처럼 사이드바 항목(아이콘·제목)과 **피스 설정**(사이드바에 표시 + 토글 3개)만 있다.
+  사이드바 표시 값은 보드 소유라 `<data-dir>/board/sidebar-visibility.json` 에, 토글은 모듈 설정 파일에 쓴다.
+  보드처럼 모듈에 따로 알리지 않으므로 토글은 모듈이 다음에 설정을 읽을 때(다음 상태 갱신·파일 열기·재실행) 반영된다.
+  모듈이 같은 파일을 바꾸면(예: **DOM 트리** 버튼) 스위치도 따라 바뀐다.
 - 디버깅: 웹뷰는 `inspectable` 이라 Safari 개발자 메뉴에서 검사할 수 있다. 하네스는 명령·결과·상태를 표준 오류에 남긴다.
 
 ## 저장 위치

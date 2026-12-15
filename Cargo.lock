@@ -107,6 +107,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "serde_json",
 ]
 
 [[package]]
@@ -169,6 +170,8 @@ name = "module-host"
 version = "0.1.0"
 dependencies = [
  "module-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

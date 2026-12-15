@@ -697,42 +697,33 @@ fn reactivation_reads_what_previous_instance_saved() {
 
 #[test]
 fn piece_manifest_matches_module_declaration() {
-    // mac-module-shell 현재 보드의 피스 선언(module-contract.md "피스 저장소 선언",
-    // prototype PieceInstaller.swift `PieceManifest.isValid`).
+    // 보드의 piece.json 규칙(module-contract.md "피스 저장소 선언"·"사이드바와 피스 설정",
+    // prototype PieceInstaller.swift `PieceManifest.isValid`, PiecePresentation.swift)은
+    // module_host::piece 가 옮겨 놓았다. 여기서는 저장소의 실제 파일과 모듈 선언을 맞춰 본다.
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let raw = fs::read_to_string(repo.join("piece.json")).expect("저장소 루트에 piece.json");
     assert!((1..=65_536).contains(&raw.len()));
-    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(v["schemaVersion"], 1);
-    let id = v["id"].as_str().unwrap();
-    let ok_id = id.len() <= 128
-        && id
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c));
-    assert!(ok_id, "id 형식");
+    let m = module_host::PieceManifest::parse(&raw).expect("보드 형식");
     let d = HtmlReviewFactory::new("/tmp/x").descriptor();
-    assert_eq!(id, d.id.0, "피스 id 와 ModuleId 가 같아야 함");
-    assert_eq!(v["title"].as_str().unwrap(), d.title);
-    let entry = v["entryPoint"].as_str().unwrap();
-    assert!(entry != "piece.json" && !entry.chars().any(char::is_control));
-    assert!(entry
-        .split('/')
-        .all(|p| !p.is_empty() && p != "." && p != ".."));
-    assert!(fs::metadata(repo.join(entry)).unwrap().is_file());
-    // 보드는 runtimeBuild.manifestPath 의 Cargo.toml 을 `cargo build --lib` 해 cdylib 을 장착한다.
-    let build = v["runtimeBuild"]["manifestPath"]
-        .as_str()
-        .expect("runtimeBuild.manifestPath");
-    assert!(build.split('/').next_back() == Some("Cargo.toml"));
-    assert!(build
-        .split('/')
-        .all(|p| !p.is_empty() && p != "." && p != ".."));
-    let cargo = fs::read_to_string(repo.join(build)).unwrap();
+    assert_eq!(m.id, d.id.0, "피스 id 와 ModuleId 가 같아야 함");
+    assert_eq!(m.title, d.title);
+    assert!(
+        m.version.is_some(),
+        "main 에 머지할 때마다 패치 자리를 올린다"
+    );
+    assert!(fs::metadata(repo.join(&m.entry_point)).unwrap().is_file());
+    // 보드는 runtimeBuild.manifestPath 의 Cargo.toml 을 빌드해 cdylib 을 장착한다.
+    let build = m.runtime_build.as_ref().expect("runtimeBuild");
+    let cargo = fs::read_to_string(repo.join(&build.manifest_path)).unwrap();
     assert!(cargo.contains("crate-type = [\"cdylib\"]"));
+    // presentation 은 모듈 선언에서 만든 것(piece-presentation 출력)과 같다: 사이드바 항목이 있으면
+    // sidebar 를 선언하고, 설정 토글은 모듈 settings 와 키·제목·기본값이 같다.
+    let expected = module_host::PiecePresentation::from_descriptor(&d, crate::SIDEBAR_ICON);
+    assert_eq!(m.presentation(), expected);
+    assert_eq!(m.presentation().sidebar_visible_by_default(), Some(true));
+    // 보드 계약에 없는 이전 형식(최상위 settings, sidebar.* 예약 키)을 남기지 않는다.
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert!(v.get("settings").is_none() && v.get("runtimeArtifact").is_none());
 }
 
 fn report_annotation(h: &mut Harness, active: bool) -> Effects {

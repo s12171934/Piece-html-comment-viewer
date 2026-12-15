@@ -1,6 +1,6 @@
 //! AppKit 호스트. 모든 입력(뷰 명령)과 작업 결과를 메인 큐(GCD main)에서 직렬 처리한다.
 
-use crate::options::Options;
+use crate::{board::Board, options::Options};
 use dispatch2::DispatchQueue;
 use html_review::{
     open_file_command, set_folder_command, settings_keys, HtmlReviewFactory, HtmlReviewViewState,
@@ -45,6 +45,8 @@ struct Host {
     sink: Arc<HostResultSink>,
     results: ResultQueue,
     window: Retained<NSWindow>,
+    /// 보드 대역(사이드바 표시 스위치·피스 설정).
+    board: Retained<Board>,
     stopped: bool,
 }
 
@@ -157,6 +159,8 @@ impl Host {
         if let Err(e) = self.view.update(state) {
             eprintln!("[harness] 뷰 갱신 오류: {e}");
         }
+        // 모듈도 같은 설정 파일을 바꿀 수 있다(DOM 트리 버튼 → showDomTree).
+        self.board.refresh();
         self.window.setSubtitle(&NSString::from_str(""));
     }
 
@@ -356,6 +360,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         )?;
     }
     eprintln!("[harness] 설정 폴더 {}", settings.dir().display());
+    let (board, board_column) = Board::new(mtm, settings.clone(), &opts.data_dir)?;
 
     // 켜기: 새 활성화 ID, create → start.
     let activation = ActivationId(1);
@@ -391,7 +396,10 @@ pub fn run(opts: Options) -> Result<(), String> {
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
-            NSRect::new(NSPoint::new(60.0, 80.0), NSSize::new(1440.0, 860.0)),
+            NSRect::new(
+                NSPoint::new(60.0, 80.0),
+                NSSize::new(1440.0 + crate::board::BOARD_WIDTH, 860.0),
+            ),
             NSWindowStyleMask::Titled
                 | NSWindowStyleMask::Closable
                 | NSWindowStyleMask::Resizable
@@ -405,7 +413,8 @@ pub fn run(opts: Options) -> Result<(), String> {
     window.setAutorecalculatesKeyViewLoop(true);
     *picker_window.borrow_mut() = Some(window.clone());
     window.setTitle(&NSString::from_str("HTML 리뷰 하네스"));
-    window.setContentView(Some(&view.ns_view()));
+    let content = crate::board::layout(mtm, &board_column, &view.ns_view());
+    window.setContentView(Some(&content));
     window.makeKeyAndOrderFront(None);
     if opts.activate {
         #[allow(deprecated)]
@@ -421,6 +430,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         sink,
         results,
         window,
+        board,
         stopped: false,
     };
     if host.apply(start_effects) {

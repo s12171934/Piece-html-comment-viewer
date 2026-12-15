@@ -25,6 +25,8 @@ use std::{
 
 pub const MODULE_ID: ModuleId = ModuleId("mac-html-review");
 pub const SURFACE_MAIN: SurfaceId = SurfaceId("main");
+/// 보드 사이드바 항목의 아이콘(SF Symbols). `piece.json` 의 `presentation.sidebar.icon` 과 같아야 한다.
+pub const SIDEBAR_ICON: &str = "doc.text.magnifyingglass";
 
 /// 명령 ID. 모두 `main` 뷰에서 오는 `Invoke` 다.
 pub mod actions {

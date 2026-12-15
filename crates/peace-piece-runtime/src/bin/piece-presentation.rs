@@ -1,24 +1,15 @@
-use html_review::HtmlReviewFactory;
-use module_api::{ModuleFactory, SettingKind};
-use serde_json::json;
+use html_review::{HtmlReviewFactory, SIDEBAR_ICON};
+use module_api::ModuleFactory;
+use module_host::PiecePresentation;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let descriptor = HtmlReviewFactory::new(std::path::PathBuf::new()).descriptor();
-    let sidebar = descriptor
-        .menu_entry
-        .map(|_| json!({ "icon": "doc.text.magnifyingglass", "visibleByDefault": true }));
-    let settings: Vec<_> = descriptor
-        .settings
-        .iter()
-        .map(|setting| {
-            let SettingKind::Toggle { default } = setting.kind;
-            json!({ "key": setting.key, "title": setting.title, "defaultValue": default })
-        })
-        .collect();
-    serde_json::to_writer_pretty(
-        std::io::stdout().lock(),
-        &json!({"sidebar": sidebar, "settings": settings}),
-    )?;
+    // piece.json 의 `presentation` 과 같아야 한다(테스트 `piece_manifest_matches_module_declaration`).
+    let presentation = PiecePresentation::from_descriptor(&descriptor, SIDEBAR_ICON);
+    presentation
+        .validate()
+        .map_err(|e| format!("보드 형식 위반: {}", e.join("; ")))?;
+    serde_json::to_writer_pretty(std::io::stdout().lock(), &presentation)?;
     println!();
     Ok(())
 }
