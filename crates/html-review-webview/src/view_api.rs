@@ -27,3 +27,8 @@ pub trait SurfaceView {
     /// 메인에서 빌린 불변 상태를 반영한다. 타입이 맞지 않으면 `Err`.
     fn update(&mut self, state: &ViewState) -> Result<(), String>;
 }
+
+/// 셸이 주는 폴더 선택기. 어댑터는 창이나 패널을 직접 만들지 않는다(디자인 시스템 "공용 컴포넌트와
+/// 적용 경계"). 셸이 사용자 동작에 근거해 폴더 선택 패널을 비동기로 열고, 고른 경로를 콜백으로 준다
+/// (취소하면 부르지 않는다). 어댑터는 그 경로를 뷰 송신기로 `set-folder` 명령에 실어 보낸다.
+pub type FolderPicker = Rc<dyn Fn(Box<dyn FnOnce(std::path::PathBuf)>)>;

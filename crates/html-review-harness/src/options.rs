@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-pub const USAGE: &str = "사용법: html-review-harness <파일.html> [--store-beside-file | --store-app-data] [--data-dir <폴더>] [--activate]
+pub const USAGE: &str = "사용법: html-review-harness [<파일.html>] [--folder <폴더>] [--store-beside-file | --store-app-data] [--data-dir <폴더>] [--activate]
+  <파일.html>          시작할 때 열 파일(없으면 빈 화면, 왼쪽에서 고른다)
+  --folder <폴더>       시작할 때 작업 폴더로 고른다(폴더 선택 패널을 쓴 것과 같은 set-folder 명령)
   --store-beside-file  댓글을 HTML 옆 <파일>.comments.json 에 저장(설정 storeBesideFile=true 로 기록)
   --store-app-data     앱 데이터 폴더에 저장(설정 storeBesideFile=false 로 기록)
   --data-dir <폴더>     설정·앱 데이터 루트(기본: ~/Library/Application Support/mac-html-review-harness)
@@ -9,7 +11,8 @@ pub const USAGE: &str = "사용법: html-review-harness <파일.html> [--store-b
 
 #[derive(Debug, PartialEq)]
 pub struct Options {
-    pub html: PathBuf,
+    pub html: Option<PathBuf>,
+    pub folder: Option<PathBuf>,
     /// `Some` 이면 시작 전에 설정 `storeBesideFile` 에 기록한다. `None` 이면 저장된 설정을 쓴다.
     pub store_beside_file: Option<bool>,
     pub data_dir: PathBuf,
@@ -26,12 +29,18 @@ impl Options {
             .map(|v| matches!(v.as_str(), "1" | "true" | "yes"));
         let mut data_dir = env("HTML_REVIEW_DATA_DIR").map(PathBuf::from);
         let mut activate = false;
+        let mut folder = None;
         let mut args = args.into_iter();
         while let Some(a) = args.next() {
             match a.as_str() {
                 "--store-beside-file" => beside = Some(true),
                 "--store-app-data" => beside = Some(false),
                 "--activate" => activate = true,
+                "--folder" => {
+                    folder = Some(PathBuf::from(
+                        args.next().ok_or("--folder 뒤에 폴더가 필요합니다")?,
+                    ))
+                }
                 "--data-dir" => {
                     data_dir = Some(
                         args.next()
@@ -51,7 +60,8 @@ impl Options {
                 .join("Library/Application Support/mac-html-review-harness"),
         };
         Ok(Self {
-            html: html.ok_or("HTML 파일 경로가 필요합니다")?,
+            html,
+            folder,
             store_beside_file: beside,
             data_dir,
             activate,
@@ -98,7 +108,14 @@ mod tests {
             (o.store_beside_file, o.data_dir),
             (Some(true), PathBuf::from("/x"))
         );
-        assert!(Options::parse(Vec::<String>::new(), env(&[("HOME", "/h")])).is_err());
+        // 파일 없이 폴더만 줄 수 있다.
+        let o = Options::parse(
+            ["--folder", "/site"].map(String::from),
+            env(&[("HOME", "/h")]),
+        )
+        .unwrap();
+        assert_eq!((o.html, o.folder), (None, Some(PathBuf::from("/site"))));
+        assert!(Options::parse(["--folder".to_string()], env(&[("HOME", "/h")])).is_err());
         assert!(Options::parse(["--bogus".to_string()], env(&[])).is_err());
     }
 }

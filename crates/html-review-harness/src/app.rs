@@ -3,10 +3,11 @@
 use crate::options::Options;
 use dispatch2::DispatchQueue;
 use html_review::{
-    actions, settings_keys, HtmlReviewFactory, HtmlReviewViewState, MODULE_ID, SURFACE_MAIN,
+    open_file_command, set_folder_command, settings_keys, HtmlReviewFactory, HtmlReviewViewState,
+    MODULE_ID, SURFACE_MAIN,
 };
 use html_review_webview::{
-    view_api::{ModuleViewFactory, SurfaceView},
+    view_api::{FolderPicker, ModuleViewFactory, SurfaceView},
     HtmlReviewViewFactory,
 };
 use module_api::*;
@@ -19,7 +20,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType,
-    NSMenu, NSMenuItem, NSWindow, NSWindowStyleMask,
+    NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -276,6 +278,44 @@ fn install_menu(app: &NSApplication, mtm: MainThreadMarker) {
     app.setMainMenu(Some(&bar));
 }
 
+/// 셸이 주는 폴더 선택기: 창에 붙은 시트로 비동기로 연다(메인 루프를 막지 않고, 앱을 활성화하지
+/// 않는다). 고르면 콜백을 부르고, 취소하면 부르지 않는다.
+fn folder_picker(
+    mtm: MainThreadMarker,
+    window: Rc<RefCell<Option<Retained<NSWindow>>>>,
+) -> FolderPicker {
+    Rc::new(move |done: Box<dyn FnOnce(std::path::PathBuf)>| {
+        let Some(window) = window.borrow().clone() else {
+            return;
+        };
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(false);
+        panel.setCanChooseDirectories(true);
+        panel.setAllowsMultipleSelection(false);
+        panel.setPrompt(Some(&NSString::from_str("이 폴더 사용")));
+        panel.setMessage(Some(&NSString::from_str(
+            "HTML 파일이 있는 폴더를 고르세요(하위 폴더 포함)",
+        )));
+        let done = RefCell::new(Some(done));
+        let chosen = panel.clone();
+        let handler = block2::RcBlock::new(move |response: NSModalResponse| {
+            if response != NSModalResponseOK {
+                eprintln!("[harness] 폴더 선택 취소");
+                return;
+            }
+            let path = chosen
+                .URL()
+                .and_then(|u| u.path())
+                .map(|p| std::path::PathBuf::from(p.to_string()));
+            if let (Some(path), Some(done)) = (path, done.borrow_mut().take()) {
+                eprintln!("[harness] 폴더 선택: {}", path.display());
+                done(path);
+            }
+        });
+        panel.beginSheetModalForWindow_completionHandler(&window, &handler);
+    })
+}
+
 pub fn run(opts: Options) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("메인 스레드가 아님")?;
 
@@ -283,7 +323,12 @@ pub fn run(opts: Options) -> Result<(), String> {
     let factory = HtmlReviewFactory::new(opts.data_dir.join("data"));
     let descriptor = factory.descriptor();
     validate_descriptor(&descriptor).map_err(|e| format!("등록 거절: {}", e.join("; ")))?;
-    let view_factory = HtmlReviewViewFactory::default();
+    // 셸 역할: 폴더 선택 패널. 창보다 먼저 팩터리를 만들므로 창은 나중에 채운다.
+    let picker_window: Rc<RefCell<Option<Retained<NSWindow>>>> = Rc::default();
+    let view_factory = HtmlReviewViewFactory {
+        folder_picker: Some(folder_picker(mtm, picker_window.clone())),
+        ..Default::default()
+    };
     let spec = descriptor
         .surfaces
         .iter()
@@ -346,7 +391,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
-            NSRect::new(NSPoint::new(80.0, 80.0), NSSize::new(1280.0, 860.0)),
+            NSRect::new(NSPoint::new(60.0, 80.0), NSSize::new(1440.0, 860.0)),
             NSWindowStyleMask::Titled
                 | NSWindowStyleMask::Closable
                 | NSWindowStyleMask::Resizable
@@ -356,12 +401,10 @@ pub fn run(opts: Options) -> Result<(), String> {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
-    let name = opts
-        .html
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    window.setTitle(&NSString::from_str(&format!("HTML 리뷰 하네스 — {name}")));
+    // 키보드 탐색: 좌측 파일 → 웹뷰 → 우측 댓글 순서를 화면 배치에서 계산한다.
+    window.setAutorecalculatesKeyViewLoop(true);
+    *picker_window.borrow_mut() = Some(window.clone());
+    window.setTitle(&NSString::from_str("HTML 리뷰 하네스"));
     window.setContentView(Some(&view.ns_view()));
     window.makeKeyAndOrderFront(None);
     if opts.activate {
@@ -385,11 +428,13 @@ pub fn run(opts: Options) -> Result<(), String> {
     }
     HOST.with(|h| *h.borrow_mut() = Some(host));
 
-    // 첫 명령: 파일 열기(뷰에서 온 것처럼 송신기로 보낸다).
-    sender(Command {
-        action: actions::OPEN_FILE,
-        payload: Payload::Text(opts.html.display().to_string()),
-    });
+    // 첫 명령: 작업 폴더·파일 열기(뷰에서 온 것처럼 송신기로 보낸다).
+    if let Some(folder) = &opts.folder {
+        sender(set_folder_command(folder));
+    }
+    if let Some(html) = &opts.html {
+        sender(open_file_command(html));
+    }
 
     app.run();
     HOST.with(|h| {

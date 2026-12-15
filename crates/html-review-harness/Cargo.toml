@@ -14,6 +14,7 @@ html-review-webview = { path = "../html-review-webview" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+block2 = "0.6"
 dispatch2 = "0.3"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry", "NSNotification", "NSObject"] }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSWindow", "NSView", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSGraphics"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry", "NSNotification", "NSObject", "NSURL"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSWindow", "NSView", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSGraphics", "NSOpenPanel", "NSSavePanel", "NSPanel", "block2"] }

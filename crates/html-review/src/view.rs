@@ -38,6 +38,37 @@ pub struct HtmlReviewViewState {
     pub markers_visible: bool,
     /// 마지막 페이지 조작 요청. 어댑터는 `seq` 가 바뀔 때 한 번 실행한다.
     pub page_request: Option<PageRequest>,
+    /// 작업 폴더(좌측 사이드바). 고르지 않았으면 `None`.
+    pub folder: Option<FolderView>,
+}
+
+/// 작업 폴더와 그 안의 HTML 파일 목록.
+#[derive(Clone, Debug, Default)]
+pub struct FolderView {
+    /// 고른 폴더(정규화 경로).
+    pub path: PathBuf,
+    /// 상대 경로 순. 스캔 전이면 비어 있다.
+    pub files: Vec<FolderFile>,
+    /// 스캔 중(처음 스캔이거나 새로고침).
+    pub scanning: bool,
+    /// 파일·깊이 상한에 걸려 일부만 보인다.
+    pub truncated: bool,
+    /// 마지막 스캔 오류.
+    pub error: Option<String>,
+}
+
+/// 폴더 안 HTML 파일 하나.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FolderFile {
+    pub path: PathBuf,
+    /// 폴더 기준 상대 경로(`/` 구분).
+    pub relative: String,
+    pub comments: usize,
+    pub missing: usize,
+    /// 지금 가운데에 열린 문서.
+    pub open: bool,
+    /// 댓글 저장 파일을 읽지 못함.
+    pub unreadable: bool,
 }
 
 /// 페이지에서 한 번 실행할 조작.

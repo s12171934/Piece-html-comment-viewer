@@ -23,7 +23,22 @@
 
 ### 화면 구성
 
+```text
+좌측: 파일              │ 가운데: WKWebView │ 우측: 댓글
+ 폴더 선택…·새로고침    │                   │  새 댓글·핀 숨기기·DOM 트리
+ 폴더 이름·경로·상태    │                   │  현재 파일·댓글 수·저장 위치
+ HTML 파일 목록         │                   │  필터·검색
+ (● 열린 파일,          │                   │  댓글 목록 ┬ 위아래 분할(끌어서 조절)
+  댓글 n · 대상 없음 m) │                   │  DOM 트리  ┘ (켰을 때만)
+```
+
 위젯의 플로팅 버튼(FAB)과 상세 패널은 끄고(`showFab: false`, `showPanel: false`), 조작은 모두 웹뷰 밖 네이티브 사이드바에 둔다.
+
+- **작업 폴더(좌측)**: **폴더 선택…** 으로 고른 폴더 안의 `.html`/`.htm` 을 하위 폴더까지 상대 경로 순으로 보인다(숨김 항목·
+  `node_modules`·링크 폴더 제외, 깊이 12·파일 2000개 상한). 항목을 누르면 가운데에서 연다(`open-file`). 파일별 댓글 수와
+  대상 없음 수는 저장 파일에서 읽고, 열린 파일은 지금 값으로 바로 바뀐다. 폴더 변경은 **새로고침**(`refresh-folder`)과
+  파일을 바꿔 열 때 다시 훑어 반영한다(FSEvents 감시는 하지 않음). 마지막 폴더는 기능 데이터 폴더의 `workspace.json` 에
+  두고 다음 활성화에 복원한다(설정 범위에는 기능 데이터를 두지 않는다).
 
 - **＋ 새 댓글**: 주석 모드를 켜고 끈다(`toggle-annotation`). 페이지에서 Esc 로 끄면 `report-annotation` 으로 버튼도 돌아온다.
   주석 모드에서는 마우스 아래 요소를 개발자도구처럼 margin·border·content 상자와 `태그#id.class [앵커 키]  W × H` 라벨로
@@ -56,12 +71,15 @@ cargo run -p html-review-harness -- fixtures/sample.html
 cargo run -p html-review-harness -- fixtures/sample.html --store-beside-file
 # 설정·앱 데이터 폴더 지정(기본 ~/Library/Application Support/mac-html-review-harness)
 cargo run -p html-review-harness -- fixtures/sample.html --data-dir /tmp/review-data
+# 파일 없이 작업 폴더만 열기(왼쪽 목록에서 고른다)
+cargo run -p html-review-harness -- --folder fixtures
 ```
 
 - 환경변수 `HTML_REVIEW_STORE_BESIDE_FILE=1|0`, `HTML_REVIEW_DATA_DIR=<폴더>` 로도 바꿀 수 있다.
 - 저장 방식 옵션은 모듈 설정 `storeBesideFile` 에 기록되고 다음 실행에도 유지된다. 옵션이 없으면 저장된 설정을 쓴다.
 - 기본으로 창을 띄워도 앱을 앞으로 가져오지 않는다. 앞으로 가져오려면 `--activate`.
-- 웹뷰 오른쪽 아래의 SitePing 버튼 → **새 주석 만들기** → 요소 위에 사각형을 그리고 내용을 입력해 보낸다.
+- 오른쪽 사이드바의 **＋ 새 댓글** → 페이지에서 요소를 클릭하고 내용을 입력해 보낸다.
+- 왼쪽 **폴더 선택…** 은 하네스(셸 대역)가 창에 붙은 시트로 `NSOpenPanel` 을 연다.
 - 오른쪽 목록의 **보기** 는 해당 댓글의 대상 요소로 스크롤한다. 대상이 없으면 행이 빨간색 **⚠ 대상 요소 없음** 이다.
 - 디버깅: 웹뷰는 `inspectable` 이라 Safari 개발자 메뉴에서 검사할 수 있다. 하네스는 명령·결과·상태를 표준 오류에 남긴다.
 
@@ -105,7 +123,9 @@ module-api = { path = "crates/module-api" }
 | `HtmlReviewViewState` | `html_review` | `SurfaceSpec.state_type`. 어댑터가 `downcast_ref` 로 읽는다. |
 | `actions::*`, `settings_keys::*` | `html_review` | 명령 ID, 설정 키(`storeBesideFile`, `showMissingTargets`, `showDomTree`, 모두 `Toggle`) |
 | `open_file_command(path)` | `html_review` | 파일 선택 UI 에서 고른 경로로 `open-file` 명령을 만든다. 뷰 송신기로 보낸다. |
-| `HtmlReviewViewFactory`, `HtmlReviewSurface` | `html_review_webview`(macOS) | `main` 표면의 AppKit 뷰(WKWebView + 댓글 목록). `view_api::ModuleViewFactory` 는 계약이 그림으로만 정한 트레이트의 임시 정의라, 셸 정의로 바꿀 때 얇은 감싸개를 둔다. |
+| `set_folder_command(path)` | `html_review` | 폴더 선택 패널에서 고른 경로로 `set-folder` 명령을 만든다. 뷰 송신기로 보낸다. |
+| `view_api::FolderPicker`, `HtmlReviewViewFactory::folder_picker` | `html_review_webview`(macOS) | 셸이 주입하는 폴더 선택기. 셸이 시트로 패널을 열고 고른 경로를 콜백으로 준다. |
+| `HtmlReviewViewFactory`, `HtmlReviewSurface` | `html_review_webview`(macOS) | `main` 표면의 AppKit 뷰(좌측 파일 · 가운데 WKWebView · 우측 댓글). `view_api::ModuleViewFactory` 는 계약이 그림으로만 정한 트레이트의 임시 정의라, 셸 정의로 바꿀 때 얇은 감싸개를 둔다. |
 
 ### 3. 셸이 할 일
 
@@ -121,6 +141,12 @@ module-api = { path = "crates/module-api" }
 - **앱 메뉴**: `Binding::Menu(close-file)` 을 활성 상태일 때 앱 메뉴 **파일 닫기** 로 연결하고 `Source::Menu` 로 전달한다.
 - **파일 열기 UI**: 계약에는 파일 선택 패널을 여는 `HostEffect` 나 동적 인자를 갖는 메뉴 연결이 없다. 셸(또는 셸이 허용한
   공용 컴포넌트)이 `NSOpenPanel` 로 경로를 받아 `main` 의 뷰 송신기로 `open_file_command(path)` 를 보낸다.
+- **폴더 선택 패널**: 어댑터는 창·패널을 만들지 않는다. 셸이 `HtmlReviewViewFactory { folder_picker: Some(..) }` 로
+  `FolderPicker`(`view_api`)를 주입한다. 어댑터는 좌측 **폴더 선택…** 을 누를 때 이것을 부르고, 셸은 사용자 동작에 근거해
+  공용 창에 붙은 시트로 폴더 패널을 비동기로 연다(메인 루프를 막지 않고 앱을 활성화하지 않는다). 고르면 콜백으로 경로를
+  주고, 어댑터가 `set_folder_command(path)`(`set-folder`)를 뷰 송신기로 보낸다. 취소하면 아무것도 보내지 않는다.
+  선택기를 주지 않으면 버튼이 꺼진다. 계약에 `Confirm` 처럼 셸이 중개하는 "폴더 선택" 효과가 생기면 그것으로 바꾼다.
+- **키보드 탐색**: 공용 창에 `autorecalculatesKeyViewLoop` 를 켜면 좌측 파일 → 웹뷰 → 우측 댓글 순서로 Tab 이 돈다.
 - **설정 탭**: 설치된 동안 선언 순서대로 세 스위치를 그리고 `"true"`/`"false"` 로 저장한다. 활성 모듈은 다음 열기
   (`storeBesideFile`)나 다음 화면 갱신(`showMissingTargets`, `showDomTree`) 때 새 값을 읽는다.
 - **명령 전달**: 뷰 명령은 장착 시 발급한 송신기로만 받고 `Source::View(main)`·시각을 붙인다. 교체된 뷰,

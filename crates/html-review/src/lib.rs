@@ -3,6 +3,7 @@
 //!
 //! 이 크레이트는 `module-api` 계약만 쓰며 AppKit·WebKit 타입에 의존하지 않는다.
 
+pub mod folder;
 pub mod model;
 pub mod module;
 pub mod store;
@@ -11,11 +12,11 @@ pub mod view;
 
 pub use model::{AnchorState, AnchorStatus, Annotation, Comment, CommentFile, DocumentMeta, Reply};
 pub use module::{
-    actions, open_file_command, settings_keys, HtmlReviewFactory, HtmlReviewModule, MODULE_ID,
-    SURFACE_MAIN,
+    actions, open_file_command, set_folder_command, settings_keys, HtmlReviewFactory,
+    HtmlReviewModule, MODULE_ID, SURFACE_MAIN,
 };
 pub use store::{AppDataStore, CommentStore, SidecarStore, StoreKind};
 pub use view::{
-    list_rows, CommentFilter, CommentRow, DocumentOrder, DocumentView, HtmlReviewViewState,
-    PageRequest, PageRequestKind,
+    list_rows, CommentFilter, CommentRow, DocumentOrder, DocumentView, FolderFile, FolderView,
+    HtmlReviewViewState, PageRequest, PageRequestKind,
 };

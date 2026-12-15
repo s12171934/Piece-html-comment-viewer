@@ -847,3 +847,104 @@ fn sidebar_list_filter_search_order_status_and_dom_tree() {
     h.act(actions::TOGGLE_DOM_TREE, Payload::Empty).unwrap();
     assert!(!h.state().show_dom_tree);
 }
+
+// ---------------------------------------------------------------------------
+// 작업 폴더(좌측 사이드바)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn folder_scan_lists_html_files_with_counts_and_restores_next_activation() {
+    let mut h = Harness::new("folder", &[]);
+    let site = h.root.join("site");
+    fs::create_dir_all(site.join("sub")).unwrap();
+    fs::create_dir_all(site.join("node_modules/x")).unwrap();
+    for f in ["a.html", "sub/b.htm", "node_modules/x/c.html", "readme.md"] {
+        fs::write(
+            site.join(f),
+            "<html><body><div data-feedback-anchor=\"card-A\">A</div></body></html>",
+        )
+        .unwrap();
+    }
+    // 시작 때는 기록이 없으므로 결과가 오지 않는다. 폴더를 고르면 기록 저장 + 스캔.
+    assert!(invalidates(
+        &h.text(actions::SET_FOLDER, site.display().to_string())
+    ));
+    assert!(h.state().folder.as_ref().unwrap().scanning);
+    h.pump(2);
+    let f = h.state().folder.clone().unwrap();
+    assert!(!f.scanning && f.error.is_none());
+    let rel: Vec<_> = f.files.iter().map(|f| f.relative.as_str()).collect();
+    assert_eq!(rel, vec!["a.html", "sub/b.htm"]);
+    assert!(f.files.iter().all(|f| !f.open && f.comments == 0));
+
+    // 파일 열기 → 목록에 열린 파일 표시, 댓글을 달면 개수가 바로 반영된다.
+    let a = f.files[0].path.clone();
+    h.text(actions::OPEN_FILE, a.display().to_string()).unwrap();
+    h.pump(1); // 열기
+    h.pump(1); // 열기 뒤 다시 스캔
+    sync(
+        &mut h,
+        vec![record("fb-1", "card-A"), record("fb-2", "card-A")],
+    )
+    .unwrap();
+    report(&mut h, "fb-2", "missing").unwrap();
+    let f = h.state().folder.clone().unwrap();
+    assert!(f.files[0].open && f.files[0].comments == 2 && f.files[0].missing == 1);
+    h.pump(2); // 저장 두 번
+
+    // 다른 파일로 바꾸면 a 의 개수는 저장 파일에서 다시 읽은 값이다(파일별 분리).
+    let b = f.files[1].path.clone();
+    h.text(actions::OPEN_FILE, b.display().to_string()).unwrap();
+    h.pump(1);
+    h.pump(1);
+    let f = h.state().folder.clone().unwrap();
+    assert_eq!(
+        (f.files[0].open, f.files[0].comments, f.files[0].missing),
+        (false, 2, 1)
+    );
+    assert_eq!((f.files[1].open, f.files[1].comments), (true, 0));
+    assert!(h.state().comments.is_empty(), "b 에는 a 의 댓글이 없다");
+
+    // 새 파일은 새로고침에서 보인다. 늦게 온 이전 스캔은 버린다.
+    fs::write(site.join("new.html"), "<p>n</p>").unwrap();
+    h.act(actions::REFRESH_FOLDER, Payload::Empty).unwrap();
+    let stale = h.wait(1);
+    h.act(actions::REFRESH_FOLDER, Payload::Empty).unwrap();
+    for e in h.deliver(stale) {
+        assert_eq!(e.unwrap().len(), 0, "대체된 스캔 결과는 버림");
+    }
+    h.pump(1);
+    let rel: Vec<_> = h
+        .state()
+        .folder
+        .as_ref()
+        .unwrap()
+        .files
+        .iter()
+        .map(|f| f.relative.clone())
+        .collect();
+    assert_eq!(rel, vec!["a.html", "new.html", "sub/b.htm"]);
+
+    // 다음 활성화: 기록에서 폴더를 복원하고 다시 훑는다(설정 범위가 아니라 기능 데이터 폴더).
+    h.module.stop().unwrap();
+    assert!(h.root.join("appdata/workspace.json").exists());
+    let mut h2 = Harness::with_root(h.root.clone(), &[]);
+    h2.pump(1); // 기록 읽기
+    assert!(h2.state().folder.as_ref().unwrap().scanning);
+    h2.pump(1); // 스캔
+    assert_eq!(h2.state().folder.as_ref().unwrap().files.len(), 3);
+
+    // 폴더 비우기, 없는 폴더는 오류로 보인다.
+    h2.text(
+        actions::SET_FOLDER,
+        h2.root.join("nope").display().to_string(),
+    )
+    .unwrap();
+    h2.pump(2);
+    let f = h2.state().folder.clone().unwrap();
+    assert!(f.error.is_some() && f.files.is_empty());
+    h2.text(actions::SET_FOLDER, String::new()).unwrap();
+    assert!(h2.state().folder.is_none());
+    assert!(h2.act(actions::REFRESH_FOLDER, Payload::Empty).is_err());
+    h2.pump(1);
+}

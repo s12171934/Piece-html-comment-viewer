@@ -1,14 +1,15 @@
 //! `ModuleFactory` / `Module` 구현.
 
 use crate::{
+    folder::{self, FolderScan, Workspace},
     model::{
         AnchorState, AnchorStatus, Comment, CommentFile, DocumentMeta, MarkerStatus, FILE_FORMAT,
     },
     store::{self, AppDataStore, CommentStore, SidecarStore},
     time::now_iso,
     view::{
-        list_rows, CommentFilter, DocumentOrder, DocumentView, HtmlReviewViewState, PageRequest,
-        PageRequestKind,
+        list_rows, CommentFilter, DocumentOrder, DocumentView, FolderFile, FolderView,
+        HtmlReviewViewState, PageRequest, PageRequestKind,
     },
 };
 use module_api::*;
@@ -57,8 +58,13 @@ pub mod actions {
     pub const REPORT_ORDER: ActionId = ActionId("report-order");
     /// `Empty`: 사이드바 DOM 트리 표시를 뒤집는다(설정 `showDomTree` 에 저장).
     pub const TOGGLE_DOM_TREE: ActionId = ActionId("toggle-dom-tree");
+    /// `Text`: 작업 폴더 경로(셸이 폴더 선택 패널에서 받은 값). 빈 문자열이면 작업 폴더를 비운다.
+    /// 기능 데이터 폴더의 `workspace.json` 에 기록해 다음 활성화에 복원한다.
+    pub const SET_FOLDER: ActionId = ActionId("set-folder");
+    /// `Empty`: 작업 폴더를 다시 훑는다(파일 추가·삭제·댓글 수 반영).
+    pub const REFRESH_FOLDER: ActionId = ActionId("refresh-folder");
 
-    pub const ALL: [ActionId; 15] = [
+    pub const ALL: [ActionId; 17] = [
         OPEN_FILE,
         CLOSE_FILE,
         SYNC_COMMENTS,
@@ -74,6 +80,8 @@ pub mod actions {
         SET_COMMENT_SEARCH,
         REPORT_ORDER,
         TOGGLE_DOM_TREE,
+        SET_FOLDER,
+        REFRESH_FOLDER,
     ];
 }
 
@@ -121,6 +129,14 @@ impl HtmlReviewFactory {
 
     pub fn data_root(&self) -> &Path {
         &self.data_root
+    }
+}
+
+/// `set-folder` 명령을 만든다. 셸이 폴더 선택 패널에서 고른 경로를 뷰 송신기로 넘길 때 쓴다.
+pub fn set_folder_command(path: &Path) -> Command {
+    Command {
+        action: actions::SET_FOLDER,
+        payload: Payload::Text(path.display().to_string()),
     }
 }
 
@@ -200,6 +216,12 @@ impl ModuleFactory for HtmlReviewFactory {
                     "DOM 트리 표시 전환",
                     PayloadKind::Empty,
                 ),
+                view_action(actions::SET_FOLDER, "작업 폴더 선택", PayloadKind::Text),
+                view_action(
+                    actions::REFRESH_FOLDER,
+                    "작업 폴더 새로고침",
+                    PayloadKind::Empty,
+                ),
             ],
             // 앱 메뉴 "파일 닫기". 사이드바 항목을 만들지 않는다(계약 "명령과 탐색").
             bindings: vec![Binding::Menu(Command {
@@ -239,7 +261,25 @@ enum Job {
         store: Arc<dyn CommentStore>,
         file: Box<CommentFile>,
     },
+    /// 마지막 작업 폴더 읽기. 기록이 없으면 결과를 보내지 않는다.
+    LoadWorkspace {
+        request: RequestId,
+        data_root: PathBuf,
+    },
+    SaveWorkspace {
+        request: RequestId,
+        data_root: PathBuf,
+        workspace: Workspace,
+    },
+    Scan {
+        request: RequestId,
+        root: PathBuf,
+        store: Arc<dyn CommentStore>,
+    },
 }
+
+/// `Job::SaveWorkspace` 의 결과.
+struct WorkspaceSaved;
 
 /// 작업 스레드가 돌려주는 값(`WorkValue::Data`).
 struct Loaded {
@@ -271,8 +311,9 @@ impl IoWorker {
                 let _lane = lane.lock().unwrap_or_else(|e| e.into_inner());
                 // 송신기가 닫혀도 남은 저장 작업은 끝낸다. 통로가 닫혔으면 결과만 버린다.
                 for job in rx {
-                    let (request, outcome) = run_job(job);
-                    let _ = sink.post(request, outcome);
+                    if let Some((request, outcome)) = run_job(job) {
+                        let _ = sink.post(request, outcome);
+                    }
                 }
             })
             .map_err(|e| format!("작업 스레드 시작 실패: {e}"))?;
@@ -293,8 +334,8 @@ impl IoWorker {
     }
 }
 
-fn run_job(job: Job) -> (RequestId, WorkOutcome) {
-    match job {
+fn run_job(job: Job) -> Option<(RequestId, WorkOutcome)> {
+    let done = match job {
         Job::Load {
             request,
             path,
@@ -326,7 +367,34 @@ fn run_job(job: Job) -> (RequestId, WorkOutcome) {
             let result = store.save(&path, &file).map(|location| Saved { location });
             (request, result.map(|s| WorkValue::Data(Box::new(s))))
         }
-    }
+        Job::LoadWorkspace { request, data_root } => match folder::load_workspace(&data_root) {
+            Ok(Some(Workspace { folder: Some(f) })) => (
+                request,
+                Ok(WorkValue::Data(Box::new(Workspace { folder: Some(f) }))),
+            ),
+            // 기록이 없거나 비어 있으면 바꿀 상태가 없다.
+            Ok(_) => return None,
+            Err(e) => (request, Err(e)),
+        },
+        Job::SaveWorkspace {
+            request,
+            data_root,
+            workspace,
+        } => (
+            request,
+            folder::save_workspace(&data_root, &workspace)
+                .map(|_| WorkValue::Data(Box::new(WorkspaceSaved))),
+        ),
+        Job::Scan {
+            request,
+            root,
+            store,
+        } => (
+            request,
+            folder::scan(&root, &*store).map(|s| WorkValue::Data(Box::new(s))),
+        ),
+    };
+    Some(done)
 }
 
 // ---------------------------------------------------------------------------
@@ -365,6 +433,13 @@ pub struct HtmlReviewModule {
     search: String,
     order: Vec<DocumentOrder>,
     records_sync: u64,
+    /// 작업 폴더(고른 값, 스캔이 끝나면 정규화 경로).
+    folder: Option<PathBuf>,
+    folder_scan: Option<FolderScan>,
+    folder_error: Option<String>,
+    pending_workspace: Option<RequestId>,
+    pending_workspace_save: Option<RequestId>,
+    pending_scan: Option<RequestId>,
     view: HtmlReviewViewState,
 }
 
@@ -433,6 +508,12 @@ impl HtmlReviewModule {
             search: String::new(),
             order: Vec::new(),
             records_sync: 0,
+            folder: None,
+            folder_scan: None,
+            folder_error: None,
+            pending_workspace: None,
+            pending_workspace_save: None,
+            pending_scan: None,
             view: HtmlReviewViewState::default(),
         }
     }
@@ -503,6 +584,47 @@ impl HtmlReviewModule {
                 (Some(view), rows, missing)
             }
         };
+        let folder = self.folder.as_ref().map(|path| {
+            let open = self.document.as_ref();
+            let files = self
+                .folder_scan
+                .as_ref()
+                .map(|scan| {
+                    scan.entries
+                        .iter()
+                        .map(|e| {
+                            let mut f = FolderFile {
+                                path: e.path.clone(),
+                                relative: e.relative.clone(),
+                                comments: e.comments,
+                                missing: e.missing,
+                                open: false,
+                                unreadable: e.unreadable,
+                            };
+                            // 열린 문서는 스캔 이후의 변경까지 반영한 지금 값을 보인다.
+                            if let Some(d) = open.filter(|d| d.path == e.path) {
+                                f.open = true;
+                                f.comments = d.comments.len();
+                                f.missing = d
+                                    .comments
+                                    .iter()
+                                    .filter(|c| c.anchor_status() == AnchorStatus::Missing)
+                                    .count();
+                                f.unreadable = false;
+                            }
+                            f
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            FolderView {
+                path: path.clone(),
+                files,
+                scanning: self.pending_scan.is_some(),
+                truncated: self.folder_scan.as_ref().is_some_and(|s| s.truncated),
+                error: self.folder_error.clone(),
+            }
+        });
         self.view = HtmlReviewViewState {
             revision: self.view.revision + 1,
             loading: self.pending_load.is_some(),
@@ -524,6 +646,7 @@ impl HtmlReviewModule {
                 settings_keys::SHOW_DOM_TREE_DEFAULT,
             ),
             records_sync: self.records_sync,
+            folder,
         };
         vec![HostEffect::Invalidate(SURFACE_MAIN)]
     }
@@ -598,20 +721,62 @@ impl HtmlReviewModule {
         self.document.as_mut().expect("document_command 가 확인함")
     }
 
+    /// 설정 `storeBesideFile` 에 맞는 저장소.
+    fn current_store(&self) -> Arc<dyn CommentStore> {
+        let beside = self.toggle(
+            settings_keys::STORE_BESIDE_FILE,
+            settings_keys::STORE_BESIDE_FILE_DEFAULT,
+        );
+        if beside {
+            Arc::new(SidecarStore)
+        } else {
+            Arc::new(AppDataStore::new(self.data_root.clone()))
+        }
+    }
+
+    /// 작업 폴더를 다시 훑는다. 앞선 스캔 요청은 대체된다(늦게 와도 버림).
+    fn scan_folder(&mut self) -> Result<(), ModuleError> {
+        let root = self.folder.clone().ok_or("작업 폴더가 없음")?;
+        let request = self.new_request();
+        let store = self.current_store();
+        self.worker()?.send(Job::Scan {
+            request,
+            root,
+            store,
+        })?;
+        self.pending_scan = Some(request);
+        Ok(())
+    }
+
+    fn set_folder(&mut self, path: &str) -> Result<bool, ModuleError> {
+        let path = path.trim();
+        // 사용자가 고른 값이 시작 때 읽던 기록을 대체한다.
+        self.pending_workspace = None;
+        self.folder_scan = None;
+        self.folder_error = None;
+        self.pending_scan = None;
+        self.folder = (!path.is_empty()).then(|| PathBuf::from(path));
+        let request = self.new_request();
+        self.worker()?.send(Job::SaveWorkspace {
+            request,
+            data_root: self.data_root.clone(),
+            workspace: Workspace {
+                folder: self.folder.clone(),
+            },
+        })?;
+        self.pending_workspace_save = Some(request);
+        if self.folder.is_some() {
+            self.scan_folder()?;
+        }
+        Ok(true)
+    }
+
     fn open_file(&mut self, path: &str) -> Effects {
         let path = path.trim();
         if path.is_empty() {
             return Err("파일 경로가 비어 있음".to_string());
         }
-        let beside = self.toggle(
-            settings_keys::STORE_BESIDE_FILE,
-            settings_keys::STORE_BESIDE_FILE_DEFAULT,
-        );
-        let store: Arc<dyn CommentStore> = if beside {
-            Arc::new(SidecarStore)
-        } else {
-            Arc::new(AppDataStore::new(self.data_root.clone()))
-        };
+        let store = self.current_store();
         let request = self.new_request();
         self.worker()?.send(Job::Load {
             request,
@@ -677,6 +842,13 @@ impl Module for HtmlReviewModule {
         }
         self.settings = Some(cx.settings);
         self.worker = Some(IoWorker::spawn(cx.results, self.io_lane.clone())?);
+        // 마지막 작업 폴더를 작업 스레드에서 읽는다(기록이 없으면 결과가 오지 않는다).
+        let request = self.new_request();
+        self.worker()?.send(Job::LoadWorkspace {
+            request,
+            data_root: self.data_root.clone(),
+        })?;
+        self.pending_workspace = Some(request);
         Ok(self.rebuild_view())
     }
 
@@ -759,6 +931,10 @@ impl Module for HtmlReviewModule {
                 if shown { "false" } else { "true" },
             )?;
             Ok(true)
+        } else if *action == actions::SET_FOLDER {
+            self.set_folder(Self::text(payload)?)
+        } else if *action == actions::REFRESH_FOLDER {
+            self.scan_folder().map(|_| true)
         } else if *action == actions::REPORT_ANNOTATION {
             let body: AnnotationBody = self.document_command(payload)?;
             if self.annotating == body.active {
@@ -841,6 +1017,13 @@ impl Module for HtmlReviewModule {
                             location: l.location,
                             comments: l.file.map(|f| f.comments).unwrap_or_default(),
                         });
+                        // 파일을 바꿀 때 작업 폴더를 다시 훑어 새 파일과 직전 문서의 댓글 수를
+                        // 반영한다(같은 작업 스레드라 앞선 저장이 끝난 뒤 읽는다).
+                        if self.folder.is_some() {
+                            if let Err(e) = self.scan_folder() {
+                                self.folder_error = Some(e);
+                            }
+                        }
                     }
                     Err(_) => self.error = Some("열기 결과 타입이 맞지 않음".to_string()),
                 },
@@ -872,6 +1055,54 @@ impl Module for HtmlReviewModule {
                     Ok(self.rebuild_view())
                 }
             }
+        } else if request == self.pending_workspace {
+            self.pending_workspace = None;
+            match result.outcome {
+                Ok(WorkValue::Data(data)) => match data.downcast::<Workspace>() {
+                    Ok(w) => {
+                        self.folder = w.folder;
+                        if self.folder.is_some() {
+                            self.scan_folder()?;
+                        }
+                    }
+                    Err(_) => self.folder_error = Some("작업 폴더 기록 타입이 맞지 않음".into()),
+                },
+                Ok(_) => self.folder_error = Some("작업 폴더 기록 종류가 맞지 않음".into()),
+                Err(e) => self.folder_error = Some(format!("작업 폴더 복원 실패: {e}")),
+            }
+            Ok(self.rebuild_view())
+        } else if request == self.pending_workspace_save {
+            self.pending_workspace_save = None;
+            match result.outcome {
+                Ok(WorkValue::Data(data)) if data.is::<WorkspaceSaved>() => Ok(vec![]),
+                Ok(_) => {
+                    self.folder_error = Some("작업 폴더 기록 실패: 결과 타입이 맞지 않음".into());
+                    Ok(self.rebuild_view())
+                }
+                Err(e) => {
+                    self.folder_error = Some(format!("작업 폴더 기록 실패: {e}"));
+                    Ok(self.rebuild_view())
+                }
+            }
+        } else if request == self.pending_scan {
+            self.pending_scan = None;
+            match result.outcome {
+                Ok(WorkValue::Data(data)) => match data.downcast::<FolderScan>() {
+                    Ok(scan) => {
+                        self.folder = Some(scan.root.clone());
+                        self.folder_scan = Some(*scan);
+                        self.folder_error = None;
+                    }
+                    Err(_) => self.folder_error = Some("스캔 결과 타입이 맞지 않음".into()),
+                },
+                Ok(_) => self.folder_error = Some("스캔 결과 종류가 맞지 않음".into()),
+                Err(e) => {
+                    // 이전 목록은 남기지 않는다(없는 폴더의 파일을 열지 않게).
+                    self.folder_scan = None;
+                    self.folder_error = Some(e);
+                }
+            }
+            Ok(self.rebuild_view())
         } else {
             // 대체됐거나 이미 소비한 요청: 상태를 바꾸지 않는다.
             Ok(vec![])
@@ -893,6 +1124,9 @@ impl Module for HtmlReviewModule {
         }
         self.pending_load = None;
         self.pending_save = None;
+        self.pending_workspace = None;
+        self.pending_workspace_save = None;
+        self.pending_scan = None;
         Ok(())
     }
 }
