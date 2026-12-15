@@ -460,3 +460,267 @@ fn stop_is_repeatable_and_blocks_further_actions() {
     fresh.stop().unwrap();
     fresh.stop().unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// 셸 통합 조건(contract-fit)
+// ---------------------------------------------------------------------------
+
+/// 셸처럼 팩터리에서 만든 트레이트 객체를 시작한다.
+fn start_boxed(factory: &dyn ModuleFactory, sink: Arc<Collect>) -> Box<dyn Module> {
+    let mut m = factory.create().unwrap();
+    m.start(ModuleContext {
+        settings: Rc::new(MemorySettings::default()),
+        results: sink,
+    })
+    .unwrap();
+    m
+}
+
+fn invoke(m: &mut dyn Module, source: Source, action: ActionId, payload: Payload) -> Effects {
+    m.handle_action(ActionEvent {
+        command: Command { action, payload },
+        source,
+        phase: Phase::Invoke,
+        at: Instant::now(),
+    })
+}
+
+fn wait_on(sink: &Collect, n: usize) -> Vec<(RequestId, WorkOutcome)> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        {
+            let mut r = sink.results.lock().unwrap();
+            if r.len() >= n {
+                return r.drain(..).collect();
+            }
+        }
+        assert!(Instant::now() < deadline, "결과 대기 시간 초과");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn deliver_to(m: &mut dyn Module, results: Vec<(RequestId, WorkOutcome)>) -> Vec<Effects> {
+    results
+        .into_iter()
+        .map(|(request, outcome)| {
+            m.handle_result(WorkResult {
+                module: MODULE_ID,
+                activation: ActivationId(1),
+                request,
+                outcome,
+            })
+        })
+        .collect()
+}
+
+fn view_of(m: &dyn Module) -> &HtmlReviewViewState {
+    m.view_state(SURFACE_MAIN)
+        .unwrap()
+        .downcast_ref::<HtmlReviewViewState>()
+        .unwrap()
+}
+
+#[test]
+fn factory_and_module_are_object_safe_trait_objects() {
+    // 셸은 서로 다른 구현을 Box<dyn …> 로 보관한다.
+    let factories: Vec<Box<dyn ModuleFactory>> = vec![HtmlReviewFactory::boxed("/tmp/x")];
+    let module: Box<dyn Module> = factories[0].create().unwrap();
+    drop(module);
+    assert!(factories[0].descriptor().id == MODULE_ID);
+}
+
+#[test]
+fn descriptor_is_fixed_and_acquires_no_resources() {
+    let root = std::env::temp_dir().join(format!("html-review-desc-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let f = HtmlReviewFactory::new(&root);
+    let (a, b) = (f.descriptor(), f.descriptor());
+    let ids = |d: &ModuleDescriptor| {
+        (
+            d.id.0,
+            d.title,
+            d.actions.iter().map(|a| a.id.0).collect::<Vec<_>>(),
+            d.settings.iter().map(|s| s.key).collect::<Vec<_>>(),
+            d.surfaces.iter().map(|s| s.id.0).collect::<Vec<_>>(),
+            d.bindings.len(),
+        )
+    };
+    assert_eq!(ids(&a), ids(&b));
+    // create 도 파일을 만들지 않는다(자원은 start·명령에서 획득).
+    let _m = f.create().unwrap();
+    assert!(
+        !root.exists(),
+        "descriptor/create 가 데이터 폴더를 만들면 안 됨"
+    );
+}
+
+#[test]
+fn view_factory_pairing_and_state_type_match() {
+    let d = HtmlReviewFactory::new("/tmp/x").descriptor();
+    let spec = module_host::ViewFactorySpec {
+        module: MODULE_ID,
+        surface: SURFACE_MAIN,
+        kind: SurfaceKind::Content,
+        state_type: TypeId::of::<HtmlReviewViewState>(),
+    };
+    module_host::check_view_factories(&d, &[spec]).unwrap();
+
+    // view_state 가 돌려주는 구체 타입이 선언한 state_type 과 같다(시작 전·후 모두).
+    let m = HtmlReviewFactory::new("/tmp/x").create().unwrap();
+    let declared = d.surfaces[0].state_type;
+    assert!(std::any::Any::type_id(m.view_state(SURFACE_MAIN).unwrap()) == declared);
+    assert!(m.view_state(SurfaceId("nope")).is_err());
+}
+
+#[test]
+fn start_is_once_per_instance_and_restart_needs_new_instance() {
+    let f = HtmlReviewFactory::new(std::env::temp_dir().join("html-review-restart"));
+    let sink = Arc::new(Collect::default());
+    let mut m = start_boxed(&f, sink.clone());
+    let cx = || ModuleContext {
+        settings: Rc::new(MemorySettings::default()),
+        results: sink.clone(),
+    };
+    assert!(m.start(cx()).is_err(), "두 번째 start 는 거절");
+    m.stop().unwrap();
+    assert!(m.start(cx()).is_err(), "정지한 인스턴스 재시작 거절");
+    m.stop().unwrap();
+    // 새 인스턴스는 시작된다.
+    let mut fresh = start_boxed(&f, sink);
+    fresh.stop().unwrap();
+}
+
+#[test]
+fn every_effect_targets_own_surface_and_never_moves_focus() {
+    let h = Harness::new("effects", &[]);
+    let d = HtmlReviewFactory::new(h.root.join("appdata")).descriptor();
+    let mut h = h;
+    let doc = h.html("e.html");
+    let mut all: Vec<Effects> = Vec::new();
+    all.push(h.text(actions::OPEN_FILE, doc.display().to_string()));
+    let r = h.wait(1);
+    all.extend(h.deliver(r));
+    all.push(sync(&mut h, vec![record("fb-1", "card-A")]));
+    let r = h.wait(1);
+    all.extend(h.deliver(r));
+    all.push(report(&mut h, "fb-1", "missing"));
+    all.push(h.text(actions::SELECT_COMMENT, "fb-1".into()));
+    all.push(h.act(actions::CLOSE_FILE, Payload::Empty));
+    for effects in all {
+        for e in effects.unwrap() {
+            module_host::check_effect(&d, &e).unwrap();
+            assert!(
+                !matches!(e, HostEffect::Show(_, DisplayPolicy::RequestFocus)),
+                "모듈은 스스로 포커스를 요청하지 않는다"
+            );
+        }
+    }
+}
+
+#[test]
+fn app_menu_binding_closes_document() {
+    let mut h = Harness::new("menu", &[]);
+    let d = HtmlReviewFactory::new(h.root.join("appdata")).descriptor();
+    // 메뉴 연결은 자기 모듈의 Invoke 명령과 고정 인자만 가리킨다.
+    assert!(d.bindings.iter().any(|b| matches!(
+        b,
+        Binding::Menu(Command { action, payload: Payload::Empty }) if *action == actions::CLOSE_FILE
+    )));
+    let doc = h.html("m.html");
+    h.text(actions::OPEN_FILE, doc.display().to_string())
+        .unwrap();
+    h.pump(1);
+    assert!(h.state().document.is_some());
+    let e = invoke(
+        &mut h.module,
+        Source::Menu,
+        actions::CLOSE_FILE,
+        Payload::Empty,
+    );
+    assert!(invalidates(&e));
+    assert!(h.state().document.is_none());
+}
+
+#[test]
+fn reactivation_reads_what_previous_instance_saved() {
+    // 끄기 직전의 저장이 다음 활성화의 첫 읽기보다 먼저 끝나야 한다(작업 스레드끼리 순서 보장).
+    let root = std::env::temp_dir().join(format!("html-review-lane-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let doc = root.join("l.html");
+    fs::write(&doc, "<html><body>x</body></html>").unwrap();
+    let f = HtmlReviewFactory::new(root.join("appdata"));
+
+    for round in 0..20 {
+        let sink = Arc::new(Collect::default());
+        let mut a = start_boxed(&f, sink.clone());
+        invoke(
+            &mut *a,
+            Source::View(SURFACE_MAIN),
+            actions::OPEN_FILE,
+            Payload::Text(doc.display().to_string()),
+        )
+        .unwrap();
+        let r = wait_on(&sink, 1);
+        deliver_to(&mut *a, r);
+        let token = view_of(&*a).document.as_ref().unwrap().token;
+        let id = format!("fb-{round}");
+        let body = serde_json::json!({ "token": token, "records": [record(&id, "k")] });
+        invoke(
+            &mut *a,
+            Source::View(SURFACE_MAIN),
+            actions::SYNC_COMMENTS,
+            Payload::Text(body.to_string()),
+        )
+        .unwrap();
+        // 저장 결과를 기다리지 않고 바로 끄고 다시 켠다.
+        a.stop().unwrap();
+        drop(a);
+
+        let sink2 = Arc::new(Collect::default());
+        let mut b = start_boxed(&f, sink2.clone());
+        invoke(
+            &mut *b,
+            Source::View(SURFACE_MAIN),
+            actions::OPEN_FILE,
+            Payload::Text(doc.display().to_string()),
+        )
+        .unwrap();
+        let r = wait_on(&sink2, 1);
+        deliver_to(&mut *b, r);
+        let ids: Vec<_> = view_of(&*b).comments.iter().map(|c| c.id.clone()).collect();
+        assert_eq!(ids, vec![id], "round {round}");
+        b.stop().unwrap();
+    }
+}
+
+#[test]
+fn piece_manifest_matches_module_declaration() {
+    // mac-module-shell 현재 보드의 피스 선언(module-contract.md "피스 저장소 선언",
+    // prototype PieceInstaller.swift `PieceManifest.isValid`).
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let raw = fs::read_to_string(repo.join("piece.json")).expect("저장소 루트에 piece.json");
+    assert!((1..=65_536).contains(&raw.len()));
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["schemaVersion"], 1);
+    let id = v["id"].as_str().unwrap();
+    let ok_id = id.len() <= 128
+        && id
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c));
+    assert!(ok_id, "id 형식");
+    let d = HtmlReviewFactory::new("/tmp/x").descriptor();
+    assert_eq!(id, d.id.0, "피스 id 와 ModuleId 가 같아야 함");
+    assert_eq!(v["title"].as_str().unwrap(), d.title);
+    let entry = v["entryPoint"].as_str().unwrap();
+    assert!(entry != "piece.json" && !entry.chars().any(char::is_control));
+    assert!(entry
+        .split('/')
+        .all(|p| !p.is_empty() && p != "." && p != ".."));
+    assert!(fs::metadata(repo.join(entry)).unwrap().is_file());
+}

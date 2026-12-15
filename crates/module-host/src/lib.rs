@@ -8,4 +8,6 @@ pub mod validate;
 
 pub use results::{HostResultSink, ResultQueue};
 pub use settings::{validate_setting_key, FileSettings, MemorySettings};
-pub use validate::validate_descriptor;
+pub use validate::{
+    check_effect, check_view_command, check_view_factories, validate_descriptor, ViewFactorySpec,
+};

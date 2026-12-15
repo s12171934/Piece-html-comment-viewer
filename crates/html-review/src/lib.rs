@@ -11,7 +11,8 @@ pub mod view;
 
 pub use model::{AnchorState, AnchorStatus, Annotation, Comment, CommentFile, DocumentMeta, Reply};
 pub use module::{
-    actions, settings_keys, HtmlReviewFactory, HtmlReviewModule, MODULE_ID, SURFACE_MAIN,
+    actions, open_file_command, settings_keys, HtmlReviewFactory, HtmlReviewModule, MODULE_ID,
+    SURFACE_MAIN,
 };
 pub use store::{AppDataStore, CommentStore, SidecarStore, StoreKind};
 pub use view::{CommentRow, DocumentView, HtmlReviewViewState};

@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "id": "mac-html-review",
+  "title": "HTML 리뷰",
+  "entryPoint": "crates/html-review/src/lib.rs"
+}

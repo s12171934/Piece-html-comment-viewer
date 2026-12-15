@@ -14,6 +14,9 @@
 | `crates/html-review-webview` | 뷰 어댑터. WKWebView + 위젯 IIFE·브리지 JS 주입 + `WKScriptMessageHandler` + 오른쪽 댓글 목록. | macOS |
 | `crates/html-review-harness` | 셸이 없을 때 계약대로 모듈을 띄우는 최소 호스트(바이너리). | macOS |
 
+저장소 루트의 `piece.json` 은 현재 보드(Swift 프로토타입)의 [피스 저장소 선언](../mac-module-shell/docs/module-contract.md#피스-저장소-선언)이다.
+`id` 는 `ModuleId` 와, `title` 은 `ModuleDescriptor.title` 과 같아야 한다(테스트가 확인).
+
 페이지 안에서는 포크한 [SitePing](https://github.com/s12171934/siteping) 위젯이 댓글 UI 와 앵커 생성·복원을 맡는다.
 네트워크와 `localStorage` 는 쓰지 않는다. 브리지(`assets/bridge.js`)가 페이지 안에서 `SitepingStore` 를 구현해 변경마다
 스냅샷을 네이티브로 보내고, 위젯의 `markers:status` 이벤트를 앵커 상태 보고로 보낸다.
@@ -26,6 +29,7 @@ Rust stable(rustup)이 필요하다.
 cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
 ```
 
 ## 하네스 실행
@@ -53,6 +57,61 @@ cargo run -p html-review-harness -- fixtures/sample.html --data-dir /tmp/review-
 | `true` | `<파일>.comments.json`(HTML 옆) | 파일 이름 |
 
 설정 값은 `<데이터 폴더>/settings/modules/mac-html-review/<키>` 에 있다. 설정 범위에는 기능 데이터를 두지 않는다.
+
+## 셸 통합 방법
+
+[mac-module-shell](../mac-module-shell/docs/architecture.md#빌드와-등록) 의 `shell-app` 이 Cargo 의존으로 이 저장소를 포함하는 방법이다.
+셸 저장소에는 아직 Rust 셸이 없으므로, 아래에서 "셸" 은 계약 문서가 정한 `shell-app`·`shell-core` 를 뜻한다.
+
+### 1. 의존 추가(리비전 고정)
+
+```toml
+# 셸 워크스페이스 Cargo.toml
+[dependencies]
+html-review = { git = "<이 저장소 주소>", rev = "<커밋>" }
+html-review-webview = { git = "<이 저장소 주소>", rev = "<커밋>" }   # AppKit 뷰 어댑터(선택)
+
+# 셸의 module-api 와 이 저장소의 module-api 가 같은 크레이트여야 트레이트 객체가 맞는다.
+[patch."<이 저장소 주소>"]
+module-api = { path = "crates/module-api" }
+```
+
+`crates/module-api` 는 계약 Rust 블록을 그대로 옮긴 임시 사본이다(서식만 rustfmt). 셸에 정식 크레이트가 생기면
+위처럼 `[patch]` 로 셸 쪽 하나로 합친다. `html-review` 와 `module-api` 는 AppKit 에 의존하지 않는다.
+`module-host` 와 `html-review-harness` 는 셸이 생기기 전까지 쓰는 대역이라 셸이 의존할 필요가 없다.
+
+### 2. 공개 진입점
+
+| 셸이 쓰는 것 | 위치 | 용도 |
+| --- | --- | --- |
+| `HtmlReviewFactory::new(data_root)` / `HtmlReviewFactory::boxed(data_root)` | `html_review` | 등록 목록에 넣을 `ModuleFactory`. `data_root` 는 셸이 정한 이 모듈 전용 기능 데이터 폴더(앱 데이터 저장소 루트). 설정 범위 `modules/mac-html-review/` 와 겹치지 않게 한다. 생성·`descriptor`·`create` 는 파일·스레드를 만들지 않는다. |
+| `MODULE_ID`(`mac-html-review`), `SURFACE_MAIN`(`main`, `Content`) | `html_review` | 표시 키 `(ModuleId, SurfaceId)` |
+| `HtmlReviewViewState` | `html_review` | `SurfaceSpec.state_type`. 어댑터가 `downcast_ref` 로 읽는다. |
+| `actions::*`, `settings_keys::*` | `html_review` | 명령 ID, 설정 키(`storeBesideFile`, `showMissingTargets`, 모두 `Toggle`) |
+| `open_file_command(path)` | `html_review` | 파일 선택 UI 에서 고른 경로로 `open-file` 명령을 만든다. 뷰 송신기로 보낸다. |
+| `HtmlReviewViewFactory`, `HtmlReviewSurface` | `html_review_webview`(macOS) | `main` 표면의 AppKit 뷰(WKWebView + 댓글 목록). `view_api::ModuleViewFactory` 는 계약이 그림으로만 정한 트레이트의 임시 정의라, 셸 정의로 바꿀 때 얇은 감싸개를 둔다. |
+
+### 3. 셸이 할 일
+
+모듈은 아래를 직접 하지 않는다. 계약상 셸 책임이다.
+
+- **등록**: 부팅 때 `descriptor()` 를 검증하고(`module_host::validate_descriptor` 가 같은 규칙의 참고 구현),
+  `main` 에 종류(`Content`)·상태 타입이 맞는 뷰 팩터리 하나를 짝짓는다(`module_host::check_view_factories`).
+- **설치·활성화**: 켤 때마다 새 `ActivationId` 로 `create → start`. `start` 에 `modules/mac-html-review/` 범위의
+  `Settings` 와 `(ModuleId, ActivationId)` 를 고정한 `ResultSink` 를 준다. 끌 때는 통로를 닫고 입력을 끊은 뒤 `stop`.
+  정지한 인스턴스는 다시 `start` 하지 않는다(모듈이 거절한다). 같은 팩터리로 다시 켜면 이전 인스턴스의 남은 저장이
+  끝난 뒤 새 인스턴스가 파일을 읽는다(메인은 기다리지 않음).
+- **사이드바**: `menu_entry = Some(main)` 이므로 활성 상태일 때 사이드바 **HTML 리뷰** 항목을 두고, 선택하면 `main` 을 장착한다.
+- **앱 메뉴**: `Binding::Menu(close-file)` 을 활성 상태일 때 앱 메뉴 **파일 닫기** 로 연결하고 `Source::Menu` 로 전달한다.
+- **파일 열기 UI**: 계약에는 파일 선택 패널을 여는 `HostEffect` 나 동적 인자를 갖는 메뉴 연결이 없다. 셸(또는 셸이 허용한
+  공용 컴포넌트)이 `NSOpenPanel` 로 경로를 받아 `main` 의 뷰 송신기로 `open_file_command(path)` 를 보낸다.
+- **설정 탭**: 설치된 동안 선언 순서대로 두 스위치를 그리고 `"true"`/`"false"` 로 저장한다. 활성 모듈은 다음 열기
+  (`storeBesideFile`)나 다음 화면 갱신(`showMissingTargets`) 때 새 값을 읽는다.
+- **명령 전달**: 뷰 명령은 장착 시 발급한 송신기로만 받고 `Source::View(main)`·시각을 붙인다. 교체된 뷰,
+  `views` 밖 표면, 선언과 다른 인자는 거절한다(`module_host::check_view_command`).
+- **효과**: 이 모듈은 `Invalidate(main)` 만 보낸다. 같은 차례의 갱신을 모아 보이는 표면만 다시 그린다.
+- **디자인**: 어댑터는 아직 `DesignContext` 를 받지 않는다(계약에 타입이 없음). 셸의 공용 컴포넌트·토큰이 생기면
+  어댑터의 글꼴 크기와 상태 색을 그것으로 바꾼다.
 
 ## 위젯 갱신
 

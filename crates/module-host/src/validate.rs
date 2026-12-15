@@ -1,10 +1,10 @@
 //! module-contract.md "등록 정보와 검증" 1~6 항을 검사한다.
 
 use module_api::{
-    ActionId, Binding, Command, ModuleDescriptor, Payload, PayloadKind, Shortcut, SurfaceId,
-    SurfaceKind, Trigger,
+    ActionId, Binding, Command, HostEffect, ModuleDescriptor, ModuleId, Payload, PayloadKind,
+    Shortcut, SurfaceId, SurfaceKind, Trigger,
 };
-use std::collections::HashSet;
+use std::{any::TypeId, collections::HashSet};
 
 /// 선언이 계약 규칙을 모두 만족하면 `Ok`, 아니면 위반 사유 목록을 돌려준다.
 pub fn validate_descriptor(d: &ModuleDescriptor) -> Result<(), Vec<String>> {
@@ -170,6 +170,87 @@ pub fn check_view_command(
     check_payload(&action.input, &command.payload)
 }
 
+/// 셸이 표시 키 `(ModuleId, SurfaceId)` 에 짝지은 뷰 팩터리 하나의 선언. AppKit 타입 없이
+/// 등록 검증(계약 "등록 정보와 검증" 2항, 디자인 "조립과 등록")을 하려고 값만 뽑은 것이다.
+/// (계약의 `SurfaceKind` 가 `Clone` 이 아니라 이 타입도 복사하지 않는다.)
+pub struct ViewFactorySpec {
+    pub module: ModuleId,
+    pub surface: SurfaceId,
+    pub kind: SurfaceKind,
+    pub state_type: TypeId,
+}
+
+/// 표면마다 종류와 상태 타입이 맞는 뷰 팩터리가 정확히 하나 있어야 한다. 선언하지 않은 표면이나
+/// 다른 모듈을 가리키는 팩터리, 중복 팩터리는 오류다.
+pub fn check_view_factories(
+    d: &ModuleDescriptor,
+    factories: &[ViewFactorySpec],
+) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    for f in factories {
+        if f.module != d.id {
+            errors.push(format!(
+                "뷰 팩터리 `{}/{}` 가 다른 모듈을 가리킴",
+                f.module.0, f.surface.0
+            ));
+        } else if !d.surfaces.iter().any(|s| s.id == f.surface) {
+            errors.push(format!("뷰 팩터리가 없는 표면 `{}` 을 가리킴", f.surface.0));
+        }
+    }
+    for s in &d.surfaces {
+        let mine: Vec<_> = factories
+            .iter()
+            .filter(|f| f.module == d.id && f.surface == s.id)
+            .collect();
+        match mine.as_slice() {
+            [] => errors.push(format!("표면 `{}` 의 뷰 팩터리가 없음", s.id.0)),
+            [f] => {
+                if !same_kind(&f.kind, &s.kind) {
+                    errors.push(format!("표면 `{}` 과 뷰 팩터리의 종류가 다름", s.id.0));
+                }
+                if f.state_type != s.state_type {
+                    errors.push(format!("표면 `{}` 과 뷰 팩터리의 상태 타입이 다름", s.id.0));
+                }
+            }
+            _ => errors.push(format!("표면 `{}` 의 뷰 팩터리가 둘 이상", s.id.0)),
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// 모듈이 돌려준 효과 하나를 셸 코어처럼 검사한다(계약 "화면 갱신"): 자기 모듈이 선언한 표면만
+/// 가리키고, `Hide` 는 자기 보조 패널(`Panel`)만 닫는다. 권한·모달·포커스의 사용자 근거 확인은
+/// `shell-app` 몫이라 여기서 하지 않는다.
+pub fn check_effect(d: &ModuleDescriptor, effect: &HostEffect) -> Result<(), String> {
+    let surface = |id: &SurfaceId| {
+        d.surfaces
+            .iter()
+            .find(|s| s.id == *id)
+            .ok_or_else(|| format!("선언하지 않은 표면 `{}`", id.0))
+    };
+    match effect {
+        HostEffect::Invalidate(s) | HostEffect::Show(s, _) => surface(s).map(|_| ()),
+        HostEffect::Hide(s) => match surface(s)?.kind {
+            SurfaceKind::Panel => Ok(()),
+            SurfaceKind::Content => Err(format!("`Hide` 는 패널만 닫음: `{}`", s.0)),
+        },
+        HostEffect::Confirm(..)
+        | HostEffect::RequestPermission(..)
+        | HostEffect::Availability(..) => Ok(()),
+    }
+}
+
+fn same_kind(a: &SurfaceKind, b: &SurfaceKind) -> bool {
+    matches!(
+        (a, b),
+        (SurfaceKind::Content, SurfaceKind::Content) | (SurfaceKind::Panel, SurfaceKind::Panel)
+    )
+}
+
 fn find_action(d: &ModuleDescriptor, id: ActionId) -> Option<&module_api::ActionSpec> {
     d.actions.iter().find(|a| a.id == id)
 }
@@ -315,6 +396,40 @@ mod tests {
             payload: Payload::Text("x".into()),
         })];
         assert!(validate_descriptor(&d).is_err());
+    }
+
+    #[test]
+    fn view_factories_must_pair_exactly_once() {
+        let d = base();
+        let spec = |surface: &'static str, kind: SurfaceKind, state_type: TypeId| ViewFactorySpec {
+            module: ModuleId("sample"),
+            surface: SurfaceId(surface),
+            kind,
+            state_type,
+        };
+        let good = || spec("main", SurfaceKind::Content, TypeId::of::<()>());
+        assert!(check_view_factories(&d, &[good()]).is_ok());
+        assert!(check_view_factories(&d, &[]).is_err(), "누락");
+        assert!(check_view_factories(&d, &[good(), good()]).is_err(), "중복");
+        let wrong_kind = spec("main", SurfaceKind::Panel, TypeId::of::<()>());
+        assert!(check_view_factories(&d, &[wrong_kind]).is_err());
+        let wrong_type = spec("main", SurfaceKind::Content, TypeId::of::<u8>());
+        assert!(check_view_factories(&d, &[wrong_type]).is_err());
+        let stray = spec("other", SurfaceKind::Content, TypeId::of::<()>());
+        assert!(check_view_factories(&d, &[good(), stray]).is_err());
+    }
+
+    #[test]
+    fn effects_must_target_own_surfaces() {
+        let d = base();
+        assert!(check_effect(&d, &HostEffect::Invalidate(SurfaceId("main"))).is_ok());
+        assert!(check_effect(&d, &HostEffect::Invalidate(SurfaceId("x"))).is_err());
+        assert!(check_effect(
+            &d,
+            &HostEffect::Show(SurfaceId("x"), DisplayPolicy::KeepFocus)
+        )
+        .is_err());
+        assert!(check_effect(&d, &HostEffect::Hide(SurfaceId("main"))).is_err());
     }
 
     #[test]

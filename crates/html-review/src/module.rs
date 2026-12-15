@@ -14,7 +14,7 @@ use std::{
     any::TypeId,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{mpsc, Arc},
+    sync::{mpsc, Arc, Mutex},
     thread,
 };
 
@@ -64,16 +64,42 @@ pub mod settings_keys {
 // Factory
 // ---------------------------------------------------------------------------
 
-/// 팩터리. 앱 데이터 저장소의 루트를 생성 시 주입한다(설정 범위 `modules/<ModuleId>/` 와 별개).
+/// 팩터리. 셸이 이 모듈을 가져다 쓰는 진입점이다.
+///
+/// `data_root` 는 앱 데이터 저장소(`storeBesideFile = false` 일 때 댓글 파일)의 루트다. 셸이 정한
+/// 이 모듈 전용 폴더를 넘긴다. 설정 범위 `modules/<ModuleId>/` 와 겹치면 안 된다(계약: 설정 범위에
+/// 기능 데이터를 두지 않는다). 생성만으로는 파일·스레드를 만들지 않는다.
 pub struct HtmlReviewFactory {
     data_root: PathBuf,
+    /// 활성화가 바뀌어도 파일 I/O 순서를 지키는 차선. 정지한 인스턴스의 작업 스레드가 남은 저장을
+    /// 끝낼 때까지 다음 인스턴스의 작업 스레드는 첫 작업을 시작하지 않는다(메인은 기다리지 않음).
+    io_lane: Arc<Mutex<()>>,
 }
 
 impl HtmlReviewFactory {
     pub fn new(data_root: impl Into<PathBuf>) -> Self {
         Self {
             data_root: data_root.into(),
+            io_lane: Arc::default(),
         }
+    }
+
+    /// 셸 등록 목록에 바로 넣을 수 있는 트레이트 객체.
+    pub fn boxed(data_root: impl Into<PathBuf>) -> Box<dyn ModuleFactory> {
+        Box::new(Self::new(data_root))
+    }
+
+    pub fn data_root(&self) -> &Path {
+        &self.data_root
+    }
+}
+
+/// `open-file` 명령을 만든다. 셸이나 뷰 어댑터가 파일 선택 UI 에서 고른 경로를 넘길 때 쓴다.
+/// 계약상 뷰 송신기로 보내야 한다(`views = [main]`, 고정 인자만 갖는 메뉴 연결로는 경로를 줄 수 없음).
+pub fn open_file_command(path: &Path) -> Command {
+    Command {
+        action: actions::OPEN_FILE,
+        payload: Payload::Text(path.display().to_string()),
     }
 }
 
@@ -118,7 +144,11 @@ impl ModuleFactory for HtmlReviewFactory {
                 view_action(actions::REPORT_ANCHORS, "앵커 상태 보고", PayloadKind::Text),
                 view_action(actions::SELECT_COMMENT, "댓글 선택", PayloadKind::Text),
             ],
-            bindings: vec![],
+            // 앱 메뉴 "파일 닫기". 사이드바 항목을 만들지 않는다(계약 "명령과 탐색").
+            bindings: vec![Binding::Menu(Command {
+                action: actions::CLOSE_FILE,
+                payload: Payload::Empty,
+            })],
             surfaces: vec![SurfaceSpec {
                 id: SURFACE_MAIN,
                 title: "HTML 리뷰",
@@ -129,7 +159,10 @@ impl ModuleFactory for HtmlReviewFactory {
     }
 
     fn create(&self) -> Result<Box<dyn Module>, ModuleError> {
-        Ok(Box::new(HtmlReviewModule::new(self.data_root.clone())))
+        Ok(Box::new(HtmlReviewModule::with_lane(
+            self.data_root.clone(),
+            self.io_lane.clone(),
+        )))
     }
 }
 
@@ -171,11 +204,14 @@ struct IoWorker {
 }
 
 impl IoWorker {
-    fn spawn(sink: Arc<dyn ResultSink>) -> Result<Self, ModuleError> {
+    fn spawn(sink: Arc<dyn ResultSink>, lane: Arc<Mutex<()>>) -> Result<Self, ModuleError> {
         let (tx, rx) = mpsc::channel::<Job>();
         thread::Builder::new()
             .name("html-review-io".into())
             .spawn(move || {
+                // 스레드가 사는 동안 차선을 잡는다. 이전 활성화의 스레드가 남은 저장을 끝내야
+                // 이 스레드가 첫 작업(대개 같은 파일 읽기)을 시작한다.
+                let _lane = lane.lock().unwrap_or_else(|e| e.into_inner());
                 // 송신기가 닫혀도 남은 저장 작업은 끝낸다. 통로가 닫혔으면 결과만 버린다.
                 for job in rx {
                     let (request, outcome) = run_job(job);
@@ -251,8 +287,11 @@ struct OpenDocument {
 
 pub struct HtmlReviewModule {
     data_root: PathBuf,
+    io_lane: Arc<Mutex<()>>,
     settings: Option<Rc<dyn Settings>>,
     worker: Option<IoWorker>,
+    /// `stop` 을 한 번이라도 불렀는지. 정지한 인스턴스는 다시 시작하지 않는다(재시작은 새 인스턴스).
+    stopped: bool,
     next_request: u64,
     next_token: u64,
     pending_load: Option<RequestId>,
@@ -287,11 +326,19 @@ struct ReportBody {
 }
 
 impl HtmlReviewModule {
+    /// 팩터리 밖에서 만든 인스턴스. 다른 인스턴스와 I/O 차선을 공유하지 않는다. 셸은
+    /// `HtmlReviewFactory::create` 를 쓴다.
     pub fn new(data_root: PathBuf) -> Self {
+        Self::with_lane(data_root, Arc::default())
+    }
+
+    fn with_lane(data_root: PathBuf, io_lane: Arc<Mutex<()>>) -> Self {
         Self {
             data_root,
+            io_lane,
             settings: None,
             worker: None,
+            stopped: false,
             next_request: 0,
             next_token: 0,
             pending_load: None,
@@ -487,11 +534,14 @@ impl HtmlReviewModule {
 
 impl Module for HtmlReviewModule {
     fn start(&mut self, cx: ModuleContext) -> Effects {
+        if self.stopped {
+            return Err("정지한 인스턴스는 다시 시작하지 않음(새 인스턴스를 만들 것)".to_string());
+        }
         if self.worker.is_some() {
             return Err("이미 시작됨".to_string());
         }
         self.settings = Some(cx.settings);
-        self.worker = Some(IoWorker::spawn(cx.results)?);
+        self.worker = Some(IoWorker::spawn(cx.results, self.io_lane.clone())?);
         Ok(self.rebuild_view())
     }
 
@@ -627,6 +677,7 @@ impl Module for HtmlReviewModule {
     }
 
     fn stop(&mut self) -> Result<(), ModuleError> {
+        self.stopped = true;
         if let Some(mut w) = self.worker.take() {
             w.close();
         }
