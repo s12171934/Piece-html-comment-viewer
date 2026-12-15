@@ -16,17 +16,21 @@
 //! 순수 표시 조작은 뷰 안에서 끝낸다: 목록 행·DOM 트리 행 hover 의 요소 강조, DOM 트리 펼치기/접기,
 //! 페이지가 보내는 DOM 트리 데이터(`dom-tree`, 저장하지 않음).
 //!
+//! 사이드바 너비·접힘과 목록/트리 비율은 `panes` 가 맡는다(분할선 끌기·두 번 클릭, 웹뷰 위 접기 막대).
+//!
 //! 폴더 선택 패널은 어댑터가 만들지 않는다. 셸이 준 [`FolderPicker`] 를 부르고, 받은 경로를
 //! `set-folder` 명령으로 보낸다. 선택기가 없으면 버튼을 끈다.
 
 use crate::{
-    bridge_call, init_script, markers_visible_script, page_request_script, parse_page_event,
+    bridge_call, init_script, markers_visible_script, page_request_script,
+    panes::{match_width, Fit, PaneControl, PaneParts, ResizableSplit},
+    parse_page_event,
     view_api::{CommandSender, FolderPicker, ModuleViewFactory, SurfaceView},
     DomTree, Identity, PageEvent, BRIDGE_JS, MESSAGE_HANDLER_NAME, SITEPING_WIDGET_JS,
 };
 use html_review::{
     actions, open_file_command, set_folder_command, AnchorStatus, CommentFilter,
-    HtmlReviewViewState, MODULE_ID, SURFACE_MAIN,
+    HtmlReviewViewState, PaneLayout, MODULE_ID, SURFACE_MAIN,
 };
 use module_api::{Command, ModuleId, Payload, SurfaceId, SurfaceKind, ViewState};
 use objc2::{
@@ -39,9 +43,8 @@ use objc2_app_kit::{
     NSAccessibility, NSBox, NSBoxType, NSButton, NSButtonType, NSColor, NSControlStateValueOff,
     NSControlStateValueOn, NSEvent, NSFont, NSLayoutAttribute, NSLayoutConstraintOrientation,
     NSLineBreakMode, NSMenu, NSMenuItem, NSScrollView, NSSearchField, NSSegmentSwitchTracking,
-    NSSegmentedControl, NSSplitView, NSSplitViewDividerStyle, NSStackView, NSStackViewDistribution,
-    NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
-    NSUserInterfaceLayoutOrientation, NSView,
+    NSSegmentedControl, NSStackView, NSStackViewDistribution, NSStackViewGravity, NSTextAlignment,
+    NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{
     NSArray, NSEdgeInsets, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
@@ -58,9 +61,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-/// 우측(댓글)·좌측(파일) 사이드바 너비와 안쪽 여백.
-const COMMENT_WIDTH: f64 = 340.0;
-const FILE_WIDTH: f64 = 260.0;
+/// 사이드바 안쪽 여백. 사이드바 너비는 [`PaneLayout`] 이 정하고 사용자가 끌어 바꾼다.
 const INSET: f64 = 12.0;
 /// 한 번에 그리는 DOM 트리 행 수 상한(펼친 노드 기준). 넘으면 안내 문구를 붙인다.
 const MAX_TREE_ROWS: usize = 600;
@@ -231,6 +232,7 @@ pub struct TargetIvars {
     files: Rc<RefCell<Vec<(PathBuf, bool)>>>,
     token: Rc<Cell<Option<u64>>>,
     picker: Option<FolderPicker>,
+    panes: RefCell<Weak<PaneControl>>,
 }
 
 define_class!(
@@ -321,6 +323,16 @@ define_class!(
             self.send(actions::REFRESH_FOLDER, Payload::Empty);
         }
 
+        #[unsafe(method(toggleFilesClicked:))]
+        fn toggle_files_clicked(&self, _sender: &NSButton) {
+            self.toggle_pane(true);
+        }
+
+        #[unsafe(method(toggleCommentsClicked:))]
+        fn toggle_comments_clicked(&self, _sender: &NSButton) {
+            self.toggle_pane(false);
+        }
+
         #[unsafe(method(fileClicked:))]
         fn file_clicked(&self, sender: &NSButton) {
             let file = usize::try_from(sender.tag())
@@ -338,6 +350,13 @@ impl SidebarTarget {
     fn new(mtm: MainThreadMarker, ivars: TargetIvars) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ivars);
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn toggle_pane(&self, left: bool) {
+        let panes = self.ivars().panes.borrow().upgrade();
+        if let Some(p) = panes {
+            p.toggle(left);
+        }
     }
 
     fn send(&self, action: module_api::ActionId, payload: Payload) {
@@ -417,32 +436,6 @@ fn pin(content: &NSView, container: &NSView, inset: f64) {
         .setActive(true);
 }
 
-/// 여러 줄 설명(줄바꿈).
-fn wrapping(text: &str, width: f64, mtm: MainThreadMarker) -> Retained<NSTextField> {
-    let l = NSTextField::wrappingLabelWithString(&ns(text), mtm);
-    l.setPreferredMaxLayoutWidth(width);
-    l
-}
-
-/// 한 줄 글자. 넘치면 `mode` 로 말줄임하고 전체 글은 도움말로 보인다.
-fn line(
-    text: &str,
-    width: f64,
-    mode: NSLineBreakMode,
-    mtm: MainThreadMarker,
-) -> Retained<NSTextField> {
-    let l = NSTextField::labelWithString(&ns(text), mtm);
-    l.setLineBreakMode(mode);
-    l.setContentCompressionResistancePriority_forOrientation(
-        1.0,
-        NSLayoutConstraintOrientation::Horizontal,
-    );
-    l.widthAnchor()
-        .constraintLessThanOrEqualToConstant(width)
-        .setActive(true);
-    l
-}
-
 fn set_line(l: &NSTextField, text: &str, tooltip: Option<&str>) {
     l.setStringValue(&ns(text));
     l.setToolTip(tooltip.map(ns).as_deref());
@@ -462,12 +455,10 @@ fn section_title(text: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
     l
 }
 
-fn separator(width: f64, mtm: MainThreadMarker) -> Retained<NSBox> {
+/// 구분선. 폭은 담는 쪽에 [`match_width`] 로 맞춘다.
+fn separator(mtm: MainThreadMarker) -> Retained<NSBox> {
     let b = NSBox::new(mtm);
     b.setBoxType(NSBoxType::Separator);
-    b.widthAnchor()
-        .constraintEqualToConstant(width)
-        .setActive(true);
     b
 }
 
@@ -560,7 +551,7 @@ pub struct DomPanel {
 }
 
 impl DomPanel {
-    fn new(mtm: MainThreadMarker, web: Retained<WKWebView>) -> Rc<Self> {
+    fn new(mtm: MainThreadMarker, web: Retained<WKWebView>, fit: &Fit) -> Rc<Self> {
         let section = stack(mtm, true, 6.0);
         section.setDistribution(NSStackViewDistribution::Fill);
         section.setEdgeInsets(NSEdgeInsets {
@@ -570,9 +561,10 @@ impl DomPanel {
             right: INSET,
         });
         let title = section_title("DOM 트리", mtm);
-        let status = wrapping(
+        let status = fit.wrapping(
             "행 위에 마우스: 요소 강조 · 우클릭: 댓글 달기",
-            COMMENT_WIDTH - 2.0 * INSET,
+            2.0 * INSET,
+            false,
             mtm,
         );
         caption(&status);
@@ -729,6 +721,11 @@ impl DomPanel {
             let text = NSTextField::labelWithString(&ns(&node.label()), mtm);
             text.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(11.0, 0.0)));
             text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            // 긴 줄이 사이드바를 넓히지 않고 말줄임되게 한다(너비는 사용자가 정한다).
+            text.setContentCompressionResistancePriority_forOrientation(
+                1.0,
+                NSLayoutConstraintOrientation::Horizontal,
+            );
             if !node.key.is_empty() {
                 text.setTextColor(Some(&NSColor::systemGreenColor()));
             }
@@ -831,8 +828,9 @@ struct CommentSide {
     search: Retained<NSSearchField>,
     result: Retained<NSTextField>,
     list: Retained<NSStackView>,
+    list_scroll: Retained<NSScrollView>,
     /// 댓글 목록과 DOM 트리를 위아래로 나누는 분할 뷰.
-    split: Retained<NSSplitView>,
+    split: Retained<ResizableSplit>,
 }
 
 /// 좌측 사이드바(파일).
@@ -847,7 +845,7 @@ struct FileSide {
 
 pub struct HtmlReviewSurface {
     mtm: MainThreadMarker,
-    root: Retained<NSSplitView>,
+    root: Retained<ResizableSplit>,
     web: Retained<WKWebView>,
     content: Retained<WKUserContentController>,
     /// 우측: 댓글.
@@ -868,8 +866,8 @@ pub struct HtmlReviewSurface {
     applied_request: Option<u64>,
     applied_dom_tree: bool,
     applied_records_sync: u64,
-    /// 분할 뷰에 마지막으로 반영한 DOM 트리 표시.
-    tree_shown: bool,
+    /// 사이드바 너비·접힘과 목록/트리 비율.
+    panes: Rc<PaneControl>,
 }
 
 impl HtmlReviewSurface {
@@ -889,7 +887,9 @@ impl HtmlReviewSurface {
         };
         unsafe { web.setInspectable(true) };
         web.setAccessibilityLabel(Some(&ns("HTML 문서")));
-        let dom = DomPanel::new(mtm, web.clone());
+        let left_fit = Fit::new(PaneLayout::LEFT_DEFAULT);
+        let right_fit = Fit::new(PaneLayout::RIGHT_DEFAULT);
+        let dom = DomPanel::new(mtm, web.clone(), &right_fit);
         let dom_sink: Rc<dyn Fn(DomTree)> = {
             let dom = Rc::downgrade(&dom);
             Rc::new(move |tree: DomTree| {
@@ -913,26 +913,38 @@ impl HtmlReviewSurface {
         let target = SidebarTarget::new(
             mtm,
             TargetIvars {
-                sender,
+                sender: sender.clone(),
                 rows: rows.clone(),
                 files: files.clone(),
                 token: token.clone(),
                 picker,
+                panes: RefCell::new(Weak::new()),
             },
         );
-        let comment_side = Self::build_comment_side(mtm, target.as_ref(), &dom);
-        let file_side = Self::build_file_side(mtm, target.as_ref(), has_picker);
+        let comment_side = Self::build_comment_side(mtm, target.as_ref(), &dom, &right_fit);
+        let file_side = Self::build_file_side(mtm, target.as_ref(), has_picker, &left_fit);
+        let (center, left_button, right_button) = Self::build_center(mtm, target.as_ref(), &web);
 
-        let root = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), frame);
-        root.setVertical(true);
-        root.setDividerStyle(NSSplitViewDividerStyle::Thin);
+        // 분할선을 끌어 사이드바 너비를 바꾸고, 두 번 클릭하면 기본 너비로 되돌린다.
+        let root = ResizableSplit::new(mtm, frame, true);
         root.addArrangedSubview(&file_side.root);
-        root.addArrangedSubview(&web);
+        root.addArrangedSubview(&center);
         root.addArrangedSubview(&comment_side.root);
-        // 창 크기가 바뀌면 가운데 웹뷰가 늘고 준다.
-        root.setHoldingPriority_forSubviewAtIndex(750.0, 0);
-        root.setHoldingPriority_forSubviewAtIndex(250.0, 1);
-        root.setHoldingPriority_forSubviewAtIndex(750.0, 2);
+        let panes = PaneControl::new(
+            PaneParts {
+                root: root.clone(),
+                inner: comment_side.split.clone(),
+                left: Retained::into_super(file_side.root.clone()),
+                right: comment_side.root.clone(),
+                list: comment_side.list_scroll.clone(),
+                left_button,
+                right_button,
+                left_fit,
+                right_fit,
+            },
+            sender,
+        );
+        *target.ivars().panes.borrow_mut() = Rc::downgrade(&panes);
 
         Self {
             mtm,
@@ -954,12 +966,72 @@ impl HtmlReviewSurface {
             applied_request: None,
             applied_dom_tree: false,
             applied_records_sync: 0,
-            tree_shown: false,
+            panes,
         }
     }
 
-    fn build_comment_side(mtm: MainThreadMarker, t: &AnyObject, dom: &DomPanel) -> CommentSide {
-        let width = COMMENT_WIDTH - 2.0 * INSET;
+    /// 가운데 칸: 사이드바 접기·펼치기 막대 아래 웹뷰. 웹뷰가 너무 좁아지지 않게 최소 폭을 둔다.
+    fn build_center(
+        mtm: MainThreadMarker,
+        t: &AnyObject,
+        web: &WKWebView,
+    ) -> (Retained<NSView>, Retained<NSButton>, Retained<NSButton>) {
+        let toggle = |title: &str, action| {
+            let b = small_button(title, t, action, mtm);
+            b.setButtonType(NSButtonType::PushOnPushOff);
+            b.setState(NSControlStateValueOn);
+            b
+        };
+        let left = toggle("◧ 파일", sel!(toggleFilesClicked:));
+        let right = toggle("댓글 ◨", sel!(toggleCommentsClicked:));
+        let bar = stack(mtm, false, 8.0);
+        bar.setEdgeInsets(NSEdgeInsets {
+            top: 4.0,
+            left: 8.0,
+            bottom: 4.0,
+            right: 8.0,
+        });
+        bar.addView_inGravity(&left, NSStackViewGravity::Leading);
+        bar.addView_inGravity(&right, NSStackViewGravity::Trailing);
+        let center = NSView::new(mtm);
+        center.setTranslatesAutoresizingMaskIntoConstraints(false);
+        bar.setTranslatesAutoresizingMaskIntoConstraints(false);
+        web.setTranslatesAutoresizingMaskIntoConstraints(false);
+        center.addSubview(&bar);
+        center.addSubview(web);
+        for v in [as_view(&bar), as_view(web)] {
+            v.leadingAnchor()
+                .constraintEqualToAnchor(&center.leadingAnchor())
+                .setActive(true);
+            v.trailingAnchor()
+                .constraintEqualToAnchor(&center.trailingAnchor())
+                .setActive(true);
+        }
+        bar.topAnchor()
+            .constraintEqualToAnchor(&center.topAnchor())
+            .setActive(true);
+        web.topAnchor()
+            .constraintEqualToAnchor(&bar.bottomAnchor())
+            .setActive(true);
+        web.bottomAnchor()
+            .constraintEqualToAnchor(&center.bottomAnchor())
+            .setActive(true);
+        // 창이 아주 좁을 때는 이 제약이 먼저 양보한다(필수 제약끼리 충돌하지 않게).
+        let min = center
+            .widthAnchor()
+            .constraintGreaterThanOrEqualToConstant(PaneLayout::WEB_MIN);
+        min.setPriority(999.0);
+        min.setActive(true);
+        (center, left, right)
+    }
+
+    fn build_comment_side(
+        mtm: MainThreadMarker,
+        t: &AnyObject,
+        dom: &DomPanel,
+        fit: &Fit,
+    ) -> CommentSide {
+        let side = 2.0 * INSET;
 
         // 조작
         let annotate = small_button("＋ 새 댓글", t, sel!(annotateClicked:), mtm);
@@ -976,24 +1048,26 @@ impl HtmlReviewSurface {
         controls.addArrangedSubview(&annotate);
         controls.addArrangedSubview(&markers);
         controls.addArrangedSubview(&dom_button);
-        let hint = wrapping(
+        let hint = fit.wrapping(
             "새 댓글: 페이지에서 요소를 클릭(드래그하면 영역) · Esc 로 취소",
-            width,
+            side,
+            false,
             mtm,
         );
         caption(&hint);
 
         // 현재 파일
-        let doc_name = line(
+        let doc_name = fit.line(
             "열린 파일 없음",
-            width,
+            side,
             NSLineBreakMode::ByTruncatingMiddle,
+            false,
             mtm,
         );
         doc_name.setFont(Some(&NSFont::boldSystemFontOfSize(12.0)));
-        let doc_detail = wrapping("", width, mtm);
+        let doc_detail = fit.wrapping("", side, false, mtm);
         caption(&doc_detail);
-        let error = wrapping("", width, mtm);
+        let error = fit.wrapping("", side, false, mtm);
         error.setFont(Some(&NSFont::systemFontOfSize(
             NSFont::smallSystemFontSize(),
         )));
@@ -1020,11 +1094,7 @@ impl HtmlReviewSurface {
             search.setTarget(Some(t));
             search.setAction(Some(sel!(searchChanged:)));
         }
-        search
-            .widthAnchor()
-            .constraintEqualToConstant(width)
-            .setActive(true);
-        let result = line("", width, NSLineBreakMode::ByTruncatingTail, mtm);
+        let result = fit.line("", side, NSLineBreakMode::ByTruncatingTail, false, mtm);
         caption(&result);
 
         let top = stack(mtm, true, 8.0);
@@ -1037,8 +1107,8 @@ impl HtmlReviewSurface {
         top.setSpacing(6.0);
         let title = NSTextField::labelWithString(&ns("댓글"), mtm);
         title.setFont(Some(&NSFont::boldSystemFontOfSize(15.0)));
-        let sep1 = separator(width, mtm);
-        let sep2 = separator(width, mtm);
+        let sep1 = separator(mtm);
+        let sep2 = separator(mtm);
         for v in [
             as_view(&title),
             as_view(&controls),
@@ -1056,6 +1126,9 @@ impl HtmlReviewSurface {
         }
         top.setCustomSpacing_afterView(10.0, &hint);
         top.setCustomSpacing_afterView(10.0, &error);
+        for v in [as_view(&sep1), as_view(&sep2), as_view(&search)] {
+            match_width(v, &top, side);
+        }
 
         // 목록(위)과 DOM 트리(아래)를 나누는 분할 뷰. 트리를 끄면 아래 칸을 숨겨 목록이 전체를 쓴다.
         let (scroll, list) = scroll_list(mtm);
@@ -1071,13 +1144,10 @@ impl HtmlReviewSurface {
             .heightAnchor()
             .constraintGreaterThanOrEqualToConstant(120.0)
             .setActive(true);
-        let split = NSSplitView::new(mtm);
-        split.setVertical(false);
-        split.setDividerStyle(NSSplitViewDividerStyle::Thin);
+        // 경계를 끌면 비율을 기록하고, 두 번 클릭하면 기본 비율로 되돌린다(`PaneControl`).
+        let split = ResizableSplit::new(mtm, NSRect::ZERO, false);
         split.addArrangedSubview(&scroll);
         split.addArrangedSubview(&dom.section);
-        split.setHoldingPriority_forSubviewAtIndex(240.0, 0);
-        split.setHoldingPriority_forSubviewAtIndex(260.0, 1);
 
         let root = NSView::new(mtm);
         root.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -1104,9 +1174,6 @@ impl HtmlReviewSurface {
             .bottomAnchor()
             .constraintEqualToAnchor(&root.bottomAnchor())
             .setActive(true);
-        root.widthAnchor()
-            .constraintEqualToConstant(COMMENT_WIDTH)
-            .setActive(true);
         root.setAccessibilityLabel(Some(&ns("댓글 사이드바")));
 
         CommentSide {
@@ -1121,12 +1188,18 @@ impl HtmlReviewSurface {
             search,
             result,
             list,
+            list_scroll: scroll,
             split,
         }
     }
 
-    fn build_file_side(mtm: MainThreadMarker, t: &AnyObject, has_picker: bool) -> FileSide {
-        let width = FILE_WIDTH - 2.0 * INSET;
+    fn build_file_side(
+        mtm: MainThreadMarker,
+        t: &AnyObject,
+        has_picker: bool,
+        fit: &Fit,
+    ) -> FileSide {
+        let side = 2.0 * INSET;
         let title = NSTextField::labelWithString(&ns("파일"), mtm);
         title.setFont(Some(&NSFont::boldSystemFontOfSize(15.0)));
         let pick = small_button("폴더 선택…", t, sel!(pickFolderClicked:), mtm);
@@ -1143,11 +1216,11 @@ impl HtmlReviewSurface {
         let buttons = stack(mtm, false, 8.0);
         buttons.addArrangedSubview(&pick);
         buttons.addArrangedSubview(&refresh);
-        let folder_name = line("", width, NSLineBreakMode::ByTruncatingMiddle, mtm);
+        let folder_name = fit.line("", side, NSLineBreakMode::ByTruncatingMiddle, false, mtm);
         folder_name.setFont(Some(&NSFont::boldSystemFontOfSize(12.0)));
-        let folder_path = line("", width, NSLineBreakMode::ByTruncatingMiddle, mtm);
+        let folder_path = fit.line("", side, NSLineBreakMode::ByTruncatingMiddle, false, mtm);
         caption(&folder_path);
-        let status = wrapping("", width, mtm);
+        let status = fit.wrapping("", side, false, mtm);
         caption(&status);
 
         let (scroll, list) = scroll_list(mtm);
@@ -1164,7 +1237,7 @@ impl HtmlReviewSurface {
             bottom: INSET,
             right: INSET,
         });
-        let sep = separator(width, mtm);
+        let sep = separator(mtm);
         for v in [
             as_view(&title),
             as_view(&buttons),
@@ -1176,13 +1249,8 @@ impl HtmlReviewSurface {
         ] {
             root.addArrangedSubview(v);
         }
-        scroll
-            .widthAnchor()
-            .constraintEqualToConstant(width)
-            .setActive(true);
-        root.widthAnchor()
-            .constraintEqualToConstant(FILE_WIDTH)
-            .setActive(true);
+        match_width(&sep, &root, side);
+        match_width(&scroll, &root, side);
         root.setAccessibilityLabel(Some(&ns("파일 사이드바")));
         FileSide {
             root,
@@ -1229,23 +1297,6 @@ impl HtmlReviewSurface {
             self.content.removeAllUserScripts();
             self.web
                 .loadHTMLString_baseURL(&ns("<html><body></body></html>"), None);
-        }
-    }
-
-    /// DOM 트리 칸을 보이거나 숨긴다. 처음 보일 때 목록과 반씩 나눈다.
-    fn show_tree(&mut self, shown: bool) {
-        if self.tree_shown == shown {
-            return;
-        }
-        self.tree_shown = shown;
-        self.dom.section.setHidden(!shown);
-        let split = &self.comment_side.split;
-        split.adjustSubviews();
-        if shown {
-            let height = split.frame().size.height;
-            if height > 0.0 {
-                split.setPosition_ofDividerAtIndex((height * 0.55).round(), 0);
-            }
         }
     }
 
@@ -1359,8 +1410,11 @@ impl HtmlReviewSurface {
         l.result.setStringValue(&ns(&result));
 
         clear(&l.list);
+        let fit = &self.panes.right_fit;
+        fit.clear_transient();
         let t: &AnyObject = self.target.as_ref();
-        let text_width = COMMENT_WIDTH - 2.0 * INSET - 84.0;
+        // 왼쪽 버튼 칸(72)과 간격을 뺀 글 칸.
+        let text_offset = 2.0 * INSET + 84.0;
         let mut infos = Vec::with_capacity(s.comments.len());
         for (i, row) in s.comments.iter().enumerate() {
             infos.push(RowInfo {
@@ -1379,16 +1433,17 @@ impl HtmlReviewSurface {
                 )),
                 mtm,
             );
-            message.setPreferredMaxLayoutWidth(text_width);
+            fit.wrap_label(&message, text_offset, true);
             message.setMaximumNumberOfLines(3);
             if let Some(cell) = message.cell() {
                 cell.setTruncatesLastVisibleLine(true);
             }
             message.setToolTip(Some(&ns(&row.message)));
-            let target_line = line(
+            let target_line = fit.line(
                 &row.target,
-                text_width,
+                text_offset,
                 NSLineBreakMode::ByTruncatingTail,
+                true,
                 mtm,
             );
             caption(&target_line);
@@ -1412,7 +1467,7 @@ impl HtmlReviewSurface {
             if !row.matched.is_empty() {
                 meta.push_str(&format!("\n일치: {}", row.matched.join("·")));
             }
-            let meta_label = wrapping(&meta, text_width, mtm);
+            let meta_label = fit.wrapping(&meta, text_offset, true, mtm);
             caption(&meta_label);
             if row.target_missing {
                 message.setTextColor(Some(&NSColor::systemRedColor()));
@@ -1481,7 +1536,7 @@ impl HtmlReviewSurface {
             _ => None,
         };
         if let Some(text) = empty {
-            let hint = wrapping(text, COMMENT_WIDTH - 2.0 * INSET, mtm);
+            let hint = fit.wrapping(text, 2.0 * INSET, true, mtm);
             caption(&hint);
             l.list.addArrangedSubview(&hint);
         }
@@ -1492,7 +1547,9 @@ impl HtmlReviewSurface {
         let mtm = self.mtm;
         let r = &self.file_side;
         clear(&r.list);
-        let width = FILE_WIDTH - 2.0 * INSET;
+        let fit = &self.panes.left_fit;
+        fit.clear_transient();
+        let side = 2.0 * INSET;
         let mut files = Vec::new();
         match &s.folder {
             None => {
@@ -1569,10 +1626,7 @@ impl HtmlReviewSurface {
                     } else {
                         format!("파일 열기: {}", file.relative)
                     })));
-                    button
-                        .widthAnchor()
-                        .constraintLessThanOrEqualToConstant(width)
-                        .setActive(true);
+                    fit.limit(&button, side, true);
                     let mut detail = String::new();
                     if !dir.is_empty() {
                         detail.push_str(&dir);
@@ -1586,10 +1640,11 @@ impl HtmlReviewSurface {
                             detail.push_str(&format!(" · 대상 없음 {}", file.missing));
                         }
                     }
-                    let detail_line = line(
+                    let detail_line = fit.line(
                         &detail,
-                        width - 16.0,
+                        side + 16.0,
                         NSLineBreakMode::ByTruncatingHead,
+                        true,
                         mtm,
                     );
                     caption(&detail_line);
@@ -1619,7 +1674,7 @@ impl HtmlReviewSurface {
 
 impl SurfaceView for HtmlReviewSurface {
     fn ns_view(&self) -> Retained<NSView> {
-        Retained::into_super(self.root.clone())
+        Retained::into_super(Retained::into_super(self.root.clone()))
     }
 
     fn update(&mut self, state: &ViewState) -> Result<(), String> {
@@ -1664,7 +1719,10 @@ impl SurfaceView for HtmlReviewSurface {
             );
             self.applied_dom_tree = s.show_dom_tree;
         }
-        self.show_tree(s.show_dom_tree);
+        self.panes.show_tree(&self.dom.section, s.show_dom_tree);
+        if let Some(layout) = s.layout {
+            self.panes.restore(layout);
+        }
         if s.records_sync != self.applied_records_sync {
             // 사이드바에서 해결·삭제한 댓글을 페이지 저장소에 다시 넣는다.
             if let Some(d) = &s.document {

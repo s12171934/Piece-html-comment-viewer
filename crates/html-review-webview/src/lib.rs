@@ -12,13 +12,15 @@ use module_api::{ActionId, Command, Payload};
 use serde::Deserialize;
 
 #[cfg(target_os = "macos")]
+mod panes;
+#[cfg(target_os = "macos")]
 mod surface;
 #[cfg(target_os = "macos")]
 pub mod view_api;
 #[cfg(target_os = "macos")]
 pub use surface::{HtmlReviewSurface, HtmlReviewViewFactory};
 
-/// 포크(feat/sidebar-controls-trim)에서 빌드한 SitePing 위젯 IIFE. 출처는 THIRD_PARTY_NOTICES.md.
+/// 포크(feat/trim-2)에서 빌드한 SitePing 위젯 IIFE. 출처는 THIRD_PARTY_NOTICES.md.
 pub const SITEPING_WIDGET_JS: &str = include_str!("../assets/siteping-widget.global.js");
 /// 페이지 안의 SitepingStore 구현과 네이티브 연결.
 pub const BRIDGE_JS: &str = include_str!("../assets/bridge.js");
@@ -274,7 +276,6 @@ mod tests {
             "elementInspector",
             "commentOn",
             "anchorElement",
-            "showPanel",
         ] {
             assert!(SITEPING_WIDGET_JS.contains(api), "위젯에 {api} 없음");
             assert!(BRIDGE_JS.contains(api), "브리지에 {api} 없음");
@@ -283,5 +284,12 @@ mod tests {
             !SITEPING_WIDGET_JS.contains("html2canvas"),
             "경량화한 위젯이어야 함"
         );
+        // feat/trim-2: 패널·FAB·HTTP 클라이언트를 코드째 지운 빌드(store 만 받는다).
+        // 브리지가 넘기는 showFab/showPanel 은 이 빌드에서 읽지 않는다(지운 기능의 스위치).
+        assert!(
+            SITEPING_WIDGET_JS.contains("This build has no HTTP client"),
+            "feat/trim-2 빌드여야 함"
+        );
+        assert!(!SITEPING_WIDGET_JS.contains("sp-panel"), "패널이 남아 있음");
     }
 }

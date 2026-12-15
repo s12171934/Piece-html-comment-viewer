@@ -958,3 +958,42 @@ fn folder_scan_lists_html_files_with_counts_and_restores_next_activation() {
     assert!(h2.act(actions::REFRESH_FOLDER, Payload::Empty).is_err());
     h2.pump(1);
 }
+
+#[test]
+fn layout_is_recorded_beside_the_folder_and_restored_next_activation() {
+    let mut h = Harness::new("layout", &[]);
+    assert!(h.state().layout.is_none(), "기록이 없으면 어댑터 기본값");
+    let layout = crate::PaneLayout {
+        left_width: 300.0,
+        right_width: 9999.0, // 최대로 고쳐 받는다
+        left_collapsed: true,
+        ..Default::default()
+    };
+    assert!(invalidates(&h.act(
+        actions::SET_LAYOUT,
+        crate::set_layout_command(&layout).payload
+    )));
+    let got = h.state().layout.unwrap();
+    assert_eq!(got.right_width, crate::PaneLayout::RIGHT_MAX);
+    assert!(got.left_collapsed);
+    h.pump(1); // 기록 쓰기
+               // 같은 값은 다시 쓰지 않는다.
+    assert!(h
+        .act(actions::SET_LAYOUT, crate::set_layout_command(&got).payload)
+        .unwrap()
+        .is_empty());
+    assert!(h.text(actions::SET_LAYOUT, "not json".into()).is_err());
+
+    // 폴더를 고르면 배치는 기록에 그대로 남는다(합쳐 쓰기).
+    let site = h.root.join("site");
+    fs::create_dir_all(&site).unwrap();
+    h.text(actions::SET_FOLDER, site.display().to_string())
+        .unwrap();
+    h.pump(2);
+    h.module.stop().unwrap();
+
+    let mut h2 = Harness::with_root(h.root.clone(), &[]);
+    h2.pump(1); // 기록 읽기
+    assert_eq!(h2.state().layout, Some(got));
+    assert!(h2.state().folder.is_some());
+}

@@ -40,6 +40,8 @@ pub struct HtmlReviewViewState {
     pub page_request: Option<PageRequest>,
     /// 작업 폴더(좌측 사이드바). 고르지 않았으면 `None`.
     pub folder: Option<FolderView>,
+    /// 사이드바 너비·접힘과 목록/트리 비율. 기록을 읽기 전이나 기록이 없으면 `None`(어댑터 기본값).
+    pub layout: Option<crate::PaneLayout>,
 }
 
 /// 작업 폴더와 그 안의 HTML 파일 목록.

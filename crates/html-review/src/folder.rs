@@ -141,10 +141,13 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, truncated: &mut bool) 
     Ok(())
 }
 
-/// 기능 데이터 폴더의 작업 폴더 기록.
+/// 기능 데이터 폴더의 작업 기록(작업 폴더와 화면 배치).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     pub folder: Option<PathBuf>,
+    /// 화면 배치. 이전 기록에는 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<crate::PaneLayout>,
 }
 
 pub fn workspace_path(data_root: &Path) -> PathBuf {
@@ -265,9 +268,28 @@ mod tests {
         assert_eq!(load_workspace(&d).unwrap(), None);
         let w = Workspace {
             folder: Some(d.join("site")),
+            layout: None,
         };
         save_workspace(&d.join("data"), &w).unwrap();
-        assert_eq!(load_workspace(&d.join("data")).unwrap(), Some(w));
+        assert_eq!(load_workspace(&d.join("data")).unwrap(), Some(w.clone()));
+        // 배치를 더한 기록, 그리고 배치가 없던 이전 기록도 읽힌다.
+        let with_layout = Workspace {
+            layout: Some(crate::PaneLayout {
+                left_width: 300.0,
+                right_collapsed: true,
+                ..Default::default()
+            }),
+            ..w
+        };
+        save_workspace(&d.join("data"), &with_layout).unwrap();
+        assert_eq!(load_workspace(&d.join("data")).unwrap(), Some(with_layout));
+        fs::write(workspace_path(&d.join("old")), "").ok();
+        fs::create_dir_all(d.join("old")).unwrap();
+        fs::write(workspace_path(&d.join("old")), r#"{"folder": "/x"}"#).unwrap();
+        assert_eq!(
+            load_workspace(&d.join("old")).unwrap().unwrap().layout,
+            None
+        );
         let _ = fs::remove_dir_all(d);
     }
 }

@@ -2,6 +2,7 @@
 
 use crate::{
     folder::{self, FolderScan, Workspace},
+    layout::PaneLayout,
     model::{
         AnchorState, AnchorStatus, Comment, CommentFile, DocumentMeta, MarkerStatus, FILE_FORMAT,
     },
@@ -63,8 +64,12 @@ pub mod actions {
     pub const SET_FOLDER: ActionId = ActionId("set-folder");
     /// `Empty`: 작업 폴더를 다시 훑는다(파일 추가·삭제·댓글 수 반영).
     pub const REFRESH_FOLDER: ActionId = ActionId("refresh-folder");
+    /// `Text`: 화면 배치 JSON(`PaneLayout`, camelCase). 어댑터가 사이드바 너비를 끌어 바꾸거나 접고 펼 때,
+    /// 기본 너비로 되돌릴 때, 목록/트리 경계를 옮길 때 보낸다. 범위를 벗어난 값은 고쳐서 받고,
+    /// `workspace.json` 에 작업 폴더와 함께 기록한다.
+    pub const SET_LAYOUT: ActionId = ActionId("set-layout");
 
-    pub const ALL: [ActionId; 17] = [
+    pub const ALL: [ActionId; 18] = [
         OPEN_FILE,
         CLOSE_FILE,
         SYNC_COMMENTS,
@@ -82,6 +87,7 @@ pub mod actions {
         TOGGLE_DOM_TREE,
         SET_FOLDER,
         REFRESH_FOLDER,
+        SET_LAYOUT,
     ];
 }
 
@@ -137,6 +143,14 @@ pub fn set_folder_command(path: &Path) -> Command {
     Command {
         action: actions::SET_FOLDER,
         payload: Payload::Text(path.display().to_string()),
+    }
+}
+
+/// `set-layout` 명령을 만든다. 어댑터가 배치를 바꾼 뒤 뷰 송신기로 보낸다.
+pub fn set_layout_command(layout: &crate::PaneLayout) -> Command {
+    Command {
+        action: actions::SET_LAYOUT,
+        payload: Payload::Text(serde_json::to_string(layout).unwrap_or_default()),
     }
 }
 
@@ -222,6 +236,7 @@ impl ModuleFactory for HtmlReviewFactory {
                     "작업 폴더 새로고침",
                     PayloadKind::Empty,
                 ),
+                view_action(actions::SET_LAYOUT, "화면 배치 기록", PayloadKind::Text),
             ],
             // 앱 메뉴 "파일 닫기". 사이드바 항목을 만들지 않는다(계약 "명령과 탐색").
             bindings: vec![Binding::Menu(Command {
@@ -266,10 +281,13 @@ enum Job {
         request: RequestId,
         data_root: PathBuf,
     },
+    /// 작업 기록에 바뀐 항목만 합쳐 쓴다(파일의 나머지 항목은 그대로). 같은 작업 스레드라
+    /// 시작 때의 읽기보다 늦게 돈다.
     SaveWorkspace {
         request: RequestId,
         data_root: PathBuf,
-        workspace: Workspace,
+        folder: Option<Option<PathBuf>>,
+        layout: Option<PaneLayout>,
     },
     Scan {
         request: RequestId,
@@ -368,10 +386,9 @@ fn run_job(job: Job) -> Option<(RequestId, WorkOutcome)> {
             (request, result.map(|s| WorkValue::Data(Box::new(s))))
         }
         Job::LoadWorkspace { request, data_root } => match folder::load_workspace(&data_root) {
-            Ok(Some(Workspace { folder: Some(f) })) => (
-                request,
-                Ok(WorkValue::Data(Box::new(Workspace { folder: Some(f) }))),
-            ),
+            Ok(Some(w)) if w.folder.is_some() || w.layout.is_some() => {
+                (request, Ok(WorkValue::Data(Box::new(w))))
+            }
             // 기록이 없거나 비어 있으면 바꿀 상태가 없다.
             Ok(_) => return None,
             Err(e) => (request, Err(e)),
@@ -379,12 +396,26 @@ fn run_job(job: Job) -> Option<(RequestId, WorkOutcome)> {
         Job::SaveWorkspace {
             request,
             data_root,
-            workspace,
-        } => (
-            request,
-            folder::save_workspace(&data_root, &workspace)
-                .map(|_| WorkValue::Data(Box::new(WorkspaceSaved))),
-        ),
+            folder: new_folder,
+            layout,
+        } => {
+            // 읽을 수 없는 기록은 새로 쓴다(작업 기록은 복원 편의일 뿐이다).
+            let mut w = folder::load_workspace(&data_root)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if let Some(f) = new_folder {
+                w.folder = f;
+            }
+            if layout.is_some() {
+                w.layout = layout;
+            }
+            (
+                request,
+                folder::save_workspace(&data_root, &w)
+                    .map(|_| WorkValue::Data(Box::new(WorkspaceSaved))),
+            )
+        }
         Job::Scan {
             request,
             root,
@@ -440,6 +471,8 @@ pub struct HtmlReviewModule {
     pending_workspace: Option<RequestId>,
     pending_workspace_save: Option<RequestId>,
     pending_scan: Option<RequestId>,
+    /// 화면 배치(사용자가 바꿨거나 기록에서 읽은 값).
+    layout: Option<PaneLayout>,
     view: HtmlReviewViewState,
 }
 
@@ -514,6 +547,7 @@ impl HtmlReviewModule {
             pending_workspace: None,
             pending_workspace_save: None,
             pending_scan: None,
+            layout: None,
             view: HtmlReviewViewState::default(),
         }
     }
@@ -647,6 +681,7 @@ impl HtmlReviewModule {
             ),
             records_sync: self.records_sync,
             folder,
+            layout: self.layout,
         };
         vec![HostEffect::Invalidate(SURFACE_MAIN)]
     }
@@ -748,6 +783,35 @@ impl HtmlReviewModule {
         Ok(())
     }
 
+    /// 작업 기록에 폴더나 배치를 작업 스레드에서 합쳐 쓴다. 앞선 쓰기 결과는 대체된다.
+    fn save_workspace(
+        &mut self,
+        folder: Option<Option<PathBuf>>,
+        layout: Option<PaneLayout>,
+    ) -> Result<(), ModuleError> {
+        let request = self.new_request();
+        self.worker()?.send(Job::SaveWorkspace {
+            request,
+            data_root: self.data_root.clone(),
+            folder,
+            layout,
+        })?;
+        self.pending_workspace_save = Some(request);
+        Ok(())
+    }
+
+    fn set_layout(&mut self, json: &str) -> Result<bool, ModuleError> {
+        let layout: PaneLayout =
+            serde_json::from_str(json).map_err(|e| format!("배치 형식 오류: {e}"))?;
+        let layout = layout.clamped();
+        if self.layout == Some(layout) {
+            return Ok(false);
+        }
+        self.layout = Some(layout);
+        self.save_workspace(None, Some(layout))?;
+        Ok(true)
+    }
+
     fn set_folder(&mut self, path: &str) -> Result<bool, ModuleError> {
         let path = path.trim();
         // 사용자가 고른 값이 시작 때 읽던 기록을 대체한다.
@@ -756,15 +820,7 @@ impl HtmlReviewModule {
         self.folder_error = None;
         self.pending_scan = None;
         self.folder = (!path.is_empty()).then(|| PathBuf::from(path));
-        let request = self.new_request();
-        self.worker()?.send(Job::SaveWorkspace {
-            request,
-            data_root: self.data_root.clone(),
-            workspace: Workspace {
-                folder: self.folder.clone(),
-            },
-        })?;
-        self.pending_workspace_save = Some(request);
+        self.save_workspace(Some(self.folder.clone()), None)?;
         if self.folder.is_some() {
             self.scan_folder()?;
         }
@@ -933,6 +989,8 @@ impl Module for HtmlReviewModule {
             Ok(true)
         } else if *action == actions::SET_FOLDER {
             self.set_folder(Self::text(payload)?)
+        } else if *action == actions::SET_LAYOUT {
+            self.set_layout(Self::text(payload)?)
         } else if *action == actions::REFRESH_FOLDER {
             self.scan_folder().map(|_| true)
         } else if *action == actions::REPORT_ANNOTATION {
@@ -1061,6 +1119,10 @@ impl Module for HtmlReviewModule {
                 Ok(WorkValue::Data(data)) => match data.downcast::<Workspace>() {
                     Ok(w) => {
                         self.folder = w.folder;
+                        // 읽는 사이에 사용자가 바꾼 배치가 이긴다.
+                        if self.layout.is_none() {
+                            self.layout = w.layout.map(PaneLayout::clamped);
+                        }
                         if self.folder.is_some() {
                             self.scan_folder()?;
                         }

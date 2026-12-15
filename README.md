@@ -11,7 +11,7 @@
 | `crates/module-api` | 모듈 계약(`module-contract.md`)의 Rust 코드 블록을 그대로 옮긴 임시 크레이트. 셸 저장소에 정식 크레이트가 생기면 의존만 바꾼다. | 없음 |
 | `crates/module-host` | 셸 코어 대역: 등록 선언 검증, `modules/<ModuleId>/` 설정 범위(`FileSettings`·`MemorySettings`), 활성화 ID 를 고정한 결과 통로. | 없음 |
 | `crates/html-review` | 기능 라이브러리. `HtmlReviewFactory`/`HtmlReviewModule`, 댓글 모델(SitePing 레코드 형식), `CommentStore`(sidecar·앱 데이터), 뷰 상태 `HtmlReviewViewState`. | 없음 |
-| `crates/html-review-webview` | 뷰 어댑터. WKWebView + 위젯 IIFE·브리지 JS 주입 + `WKScriptMessageHandler` + 오른쪽 댓글 목록. | macOS |
+| `crates/html-review-webview` | 뷰 어댑터. WKWebView + 위젯 IIFE·브리지 JS 주입 + `WKScriptMessageHandler` + 3단 배치(파일·웹뷰·댓글, 너비 조절·접기). | macOS |
 | `crates/html-review-harness` | 셸이 없을 때 계약대로 모듈을 띄우는 최소 호스트(바이너리). | macOS |
 | `crates/peace-piece-runtime` | 보드의 피스 실행 인터페이스(C ABI `cdylib`). 보드가 설치·업데이트 때 소스에서 빌드한다. | macOS |
 
@@ -39,6 +39,13 @@
 ```
 
 위젯의 플로팅 버튼(FAB)과 상세 패널은 끄고(`showFab: false`, `showPanel: false`), 조작은 모두 웹뷰 밖 네이티브 사이드바에 둔다.
+포크 빌드(`feat/trim-2`)에서는 그 둘과 HTTP 클라이언트·진단·다른 로케일을 코드째 지웠다(`THIRD_PARTY_NOTICES.md`).
+
+- **너비 조절**: 두 사이드바 모두 분할선을 끌어 너비를 바꾼다(파일 180–480, 댓글 280–600 pt, 웹뷰는 최소 360 pt).
+  창 크기를 바꾸면 웹뷰만 늘고 준다. 분할선을 두 번 클릭하면 그쪽 사이드바가 기본 너비(260·340)로 돌아간다. 웹뷰 위
+  막대의 **◧ 파일**·**댓글 ◨** 로 사이드바를 접고 편다. 댓글 목록과 DOM 트리 사이 경계도 끌 수 있고 두 번 클릭하면
+  기본 비율(0.55)로 돌아간다. 너비·접힘·비율은 `set-layout` 으로 모듈에 보내 `workspace.json` 에 작업 폴더와 함께 두고
+  다음 활성화에 복원한다(작업 상태이므로 설정 범위에 두지 않는다).
 
 - **작업 폴더(좌측)**: **폴더 선택…** 으로 고른 폴더 안의 `.html`/`.htm` 을 하위 폴더까지 상대 경로 순으로 보인다(숨김 항목·
   `node_modules`·링크 폴더 제외, 깊이 12·파일 2000개 상한). 항목을 누르면 가운데에서 연다(`open-file`). 파일별 댓글 수와

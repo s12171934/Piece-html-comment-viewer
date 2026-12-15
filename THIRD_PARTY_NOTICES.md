@@ -5,15 +5,19 @@
 - 원본: https://github.com/siteping/siteping (MIT)
 - 사용한 포크: https://github.com/s12171934/siteping
   - 기준 커밋: `c55dd264fc8391a84591f0d020d93ec1a9381e28` (main)
-  - 빌드한 커밋: `0f31d6eb90ee7c52f0ab6b36868ddba925a4d52a` (브랜치 `feat/sidebar-controls-trim`,
-    `feat/marker-status` 위)
+  - 빌드한 커밋: `30704dfd596e45802fdd334ab6ba46bc5b0059c0` (브랜치 `feat/trim-2`,
+    `feat/sidebar-controls-trim` → `feat/marker-status` 위)
     추가한 것: 공개 이벤트 `markers:status`, 설정 `strictAnchorKey`, `showFab`, `showPanel`, `commentOnly`,
     `pinLabel`, `elementInspector`(개발자도구식 요소 강조), 인스턴스 메서드 `startAnnotation`·`cancelAnnotation`·
     `setMarkersVisible`·`anchorElement`·`inspect`·`commentOn`.
-    걷어낸 것: 화면 캡처(`screenshot.ts`)와 그 의존성 html2canvas-pro. `enableScreenshot` 은 경고만 남기고 무시한다.
+    걷어낸 것(이 모듈이 쓰지 않는 기능, `feat/trim-2` 에서 코드째 삭제):
+    화면 캡처(`screenshot.ts`)와 html2canvas-pro, 패널(목록·상세·스레드·일괄 처리·정렬·통계·내보내기),
+    엔드포인트 HTTP 클라이언트와 재시도 큐(이 빌드는 `store` 만 받는다), 진단 수집(콘솔·네트워크),
+    단축키, FAB·방사형 메뉴, 한국어·영어 외 로케일(de·es·fr·it·ja·pt·ru)과 쓰지 않는 번역 키.
+    `enableScreenshot`·`captureDiagnostics`·`panelActions` 는 경고만 남기고 무시한다.
 - 빌드: 포크 루트에서 `bun install && bun run build` → `packages/widget/dist/index.global.js`
   (`@siteping/widget` 0.12.7, 전역 `SitePing`). 마지막 줄의 `//# sourceMappingURL=` 만 지우고 복사했다.
-- 복사본 SHA-256: `a6811da9103441385b32c282b036b597ea38c318629e37b3f3b0010cc993038b`
+- 복사본 SHA-256: `3699c097622feb08b9ec80acc43c60d97f6fed0e78b6067977165d10add8e6da`
 
 ```text
 MIT License
