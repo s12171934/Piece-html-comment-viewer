@@ -2,5 +2,30 @@
   "schemaVersion": 1,
   "id": "mac-html-review",
   "title": "HTML 리뷰",
-  "entryPoint": "crates/html-review/src/lib.rs"
+  "version": "0.0.0",
+  "entryPoint": "crates/html-review/src/lib.rs",
+  "runtimeArtifact": "dist/piece-runtime.dylib",
+  "presentation": {
+    "sidebar": {
+      "icon": "doc.text.magnifyingglass",
+      "visibleByDefault": true
+    },
+    "settings": [
+      {
+        "defaultValue": false,
+        "key": "storeBesideFile",
+        "title": "댓글을 HTML 파일 옆에 저장(.comments.json)"
+      },
+      {
+        "defaultValue": true,
+        "key": "showMissingTargets",
+        "title": "댓글 목록에 대상 요소 없음 표시"
+      },
+      {
+        "defaultValue": false,
+        "key": "showDomTree",
+        "title": "사이드바에 DOM 트리 표시"
+      }
+    ]
+  }
 }

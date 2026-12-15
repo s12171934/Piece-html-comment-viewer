@@ -13,9 +13,13 @@
 | `crates/html-review` | 기능 라이브러리. `HtmlReviewFactory`/`HtmlReviewModule`, 댓글 모델(SitePing 레코드 형식), `CommentStore`(sidecar·앱 데이터), 뷰 상태 `HtmlReviewViewState`. | 없음 |
 | `crates/html-review-webview` | 뷰 어댑터. WKWebView + 위젯 IIFE·브리지 JS 주입 + `WKScriptMessageHandler` + 오른쪽 댓글 목록. | macOS |
 | `crates/html-review-harness` | 셸이 없을 때 계약대로 모듈을 띄우는 최소 호스트(바이너리). | macOS |
+| `crates/peace-piece-runtime` | 보드의 피스 실행 인터페이스(C ABI `cdylib`). `dist/piece-runtime.dylib` 으로 빌드된다. | macOS |
 
 저장소 루트의 `piece.json` 은 현재 보드(Swift 프로토타입)의 [피스 저장소 선언](../mac-module-shell/docs/module-contract.md#피스-저장소-선언)이다.
 `id` 는 `ModuleId` 와, `title` 은 `ModuleDescriptor.title` 과 같아야 한다(테스트가 확인).
+`version` 은 피스 버전(`0.0.0` 형식)이다. 보드는 설치한 커밋의 실행 파일로만 피스를 열기 때문에 `runtimeArtifact` 가
+같은 커밋에 든 `dist/piece-runtime.dylib` 을 가리킨다. 모듈 소스를 바꾸면 `scripts/build-piece-runtime.sh` 로 다시 빌드해
+함께 커밋한다(자세한 내용은 `crates/peace-piece-runtime/README.md`).
 
 페이지 안에서는 포크한 [SitePing](https://github.com/s12171934/siteping) 위젯이 댓글 UI 와 앵커 생성·복원을 맡는다.
 네트워크와 `localStorage` 는 쓰지 않는다. 브리지(`assets/bridge.js`)가 페이지 안에서 `SitepingStore` 를 구현해 변경마다

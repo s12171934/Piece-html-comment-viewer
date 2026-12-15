@@ -6,6 +6,7 @@ members = [
     "crates/html-review",
     "crates/html-review-webview",
     "crates/html-review-harness",
+    "crates/peace-piece-runtime",
 ]
 
 [workspace.package]
