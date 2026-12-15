@@ -769,14 +769,9 @@ fn sidebar_controls_drive_the_page_through_requests() {
     report_annotation(&mut h, false).unwrap();
     assert!(!h.state().annotating);
 
-    // 핀 표시 전환과 상세 패널.
+    // 핀 표시 전환.
     h.act(actions::TOGGLE_MARKERS, Payload::Empty).unwrap();
     assert!(!h.state().markers_visible);
-    h.act(actions::OPEN_PANEL, Payload::Empty).unwrap();
-    assert_eq!(
-        h.state().page_request.unwrap().kind,
-        PageRequestKind::OpenPanel
-    );
 
     // 다른 문서 토큰의 보고는 거절된다.
     let stale = serde_json::json!({ "token": h.token() + 9, "active": true }).to_string();
@@ -789,4 +784,66 @@ fn sidebar_controls_drive_the_page_through_requests() {
     h.pump(1);
     let s = h.state();
     assert!(!s.annotating && s.markers_visible && s.page_request.is_none());
+}
+
+#[test]
+fn sidebar_list_filter_search_order_status_and_dom_tree() {
+    let mut h = Harness::new("list", &[]);
+    let path = h.html("l.html");
+    h.text(actions::OPEN_FILE, path.display().to_string())
+        .unwrap();
+    h.pump(1);
+    sync(
+        &mut h,
+        vec![record("fb-1", "card-A"), record("fb-2", "card-B")],
+    )
+    .unwrap();
+    h.pump(1);
+    report(&mut h, "fb-2", "missing").unwrap();
+    h.pump(1);
+    let token = h.token();
+    let s = h.state();
+    assert_eq!((s.total_count, s.present_count, s.missing_count), (2, 0, 1));
+
+    // 문서 순서 보고 → 정렬, 같은 보고는 다시 그리지 않는다.
+    let order =
+        serde_json::json!({"token": token, "order": [{"id": "fb-1", "index": 3}]}).to_string();
+    assert!(invalidates(&h.text(actions::REPORT_ORDER, order.clone())));
+    assert!(h.text(actions::REPORT_ORDER, order).unwrap().is_empty());
+    let ids: Vec<_> = h.state().comments.iter().map(|r| r.id.clone()).collect();
+    assert_eq!(ids, ["fb-1", "fb-2"], "대상 없음은 아래");
+
+    // 필터와 검색(AND).
+    h.text(actions::SET_COMMENT_FILTER, "missing".into())
+        .unwrap();
+    assert_eq!(h.state().comments.len(), 1);
+    assert!(h.text(actions::SET_COMMENT_FILTER, "bogus".into()).is_err());
+    h.text(actions::SET_COMMENT_FILTER, "all".into()).unwrap();
+    h.text(actions::SET_COMMENT_SEARCH, "FB-1 메모".into())
+        .unwrap();
+    let s = h.state();
+    assert_eq!(s.comments.len(), 1);
+    assert_eq!(s.comments[0].matched, ["본문"]);
+    h.text(actions::SET_COMMENT_SEARCH, String::new()).unwrap();
+
+    // 사이드바의 해결 → 저장, 페이지 재주입 번호 증가.
+    let sync_before = h.state().records_sync;
+    let body = serde_json::json!({"token": token, "id": "fb-1", "status": "resolved"}).to_string();
+    h.text(actions::SET_COMMENT_STATUS, body).unwrap();
+    h.pump(1);
+    let s = h.state();
+    assert!(s.records_sync > sync_before);
+    let rec = &s.document.as_ref().unwrap().records;
+    let fb1 = rec.iter().find(|c| c.id == "fb-1").unwrap();
+    assert_eq!(fb1.status, "resolved");
+    assert!(fb1.resolved_at.is_some());
+    let bad = serde_json::json!({"token": token, "id": "fb-1", "status": "gone"}).to_string();
+    assert!(h.text(actions::SET_COMMENT_STATUS, bad).is_err());
+
+    // DOM 트리 표시는 설정에 저장된다.
+    assert!(!h.state().show_dom_tree);
+    h.act(actions::TOGGLE_DOM_TREE, Payload::Empty).unwrap();
+    assert!(h.state().show_dom_tree);
+    h.act(actions::TOGGLE_DOM_TREE, Payload::Empty).unwrap();
+    assert!(!h.state().show_dom_tree);
 }

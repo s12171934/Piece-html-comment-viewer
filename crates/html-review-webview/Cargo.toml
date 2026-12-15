@@ -16,5 +16,5 @@ serde_json = "1"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSGeometry", "NSArray", "NSObject", "NSValue", "NSAttributedString", "NSDictionary", "NSThread"] }
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSSplitView", "NSStackView", "NSScrollView", "NSTextField", "NSButton", "NSControl", "NSResponder", "NSColor", "NSFont", "NSLayoutConstraint", "NSClipView", "NSText", "NSButtonCell", "NSCell", "NSUserInterfaceLayout", "NSLayoutAnchor", "NSGraphics", "NSActionCell", "NSBox"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSSplitView", "NSStackView", "NSScrollView", "NSTextField", "NSButton", "NSControl", "NSResponder", "NSColor", "NSFont", "NSLayoutConstraint", "NSClipView", "NSText", "NSButtonCell", "NSCell", "NSUserInterfaceLayout", "NSLayoutAnchor", "NSGraphics", "NSActionCell", "NSBox", "NSEvent", "NSMenu", "NSMenuItem", "NSSearchField", "NSSegmentedControl", "NSTextView", "NSTrackingArea", "NSWindow", "NSSegmentedCell", "NSSearchFieldCell", "NSTextFieldCell"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKUserScript", "WKScriptMessage", "WKScriptMessageHandler", "WKNavigation", "WKPreferences", "objc2-app-kit", "block2"] }

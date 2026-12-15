@@ -44,13 +44,19 @@ impl Default for Identity {
 }
 
 /// 문서 시작 시 주입할 스크립트: 토큰·작성자·저장된 댓글·핀 표시 초기값.
-pub fn init_script(doc: &DocumentView, identity: &Identity, markers_visible: bool) -> String {
+pub fn init_script(
+    doc: &DocumentView,
+    identity: &Identity,
+    markers_visible: bool,
+    dom_tree: bool,
+) -> String {
     let init = serde_json::json!({
         "token": doc.token,
         "projectName": PROJECT_NAME,
         "identity": { "name": identity.name, "email": identity.email },
         "records": doc.records,
         "markersVisible": markers_visible,
+        "domTree": dom_tree,
     });
     format!("window.__HTML_REVIEW_INIT__ = {init};")
 }
@@ -64,8 +70,76 @@ pub fn page_request_script(kind: PageRequestKind) -> &'static str {
         PageRequestKind::CancelAnnotation => {
             "window.__htmlReview && window.__htmlReview.cancelAnnotation();"
         }
-        PageRequestKind::OpenPanel => "window.__htmlReview && window.__htmlReview.openPanel();",
     }
+}
+
+/// 브리지 함수 하나를 JSON 인자로 부르는 스크립트.
+pub fn bridge_call(function: &str, arg: &serde_json::Value) -> String {
+    format!("window.__htmlReview && window.__htmlReview.{function}({arg});")
+}
+
+/// 페이지가 보내는 DOM 트리의 노드(문서 순서, 부모가 먼저).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DomNode {
+    pub id: String,
+    /// 부모 노드 ID, 루트(body)는 빈 문자열.
+    pub parent: String,
+    pub depth: usize,
+    pub tag: String,
+    pub element_id: String,
+    pub classes: String,
+    pub key: String,
+    pub text: String,
+    pub children: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DomTree {
+    pub token: u64,
+    pub nodes: Vec<DomNode>,
+    pub truncated: bool,
+}
+
+impl DomNode {
+    /// 트리 행 글자: `<tag#id.class [key]> 텍스트`.
+    pub fn label(&self) -> String {
+        let mut s = format!("<{}", self.tag);
+        if !self.element_id.is_empty() {
+            s.push('#');
+            s.push_str(&self.element_id);
+        }
+        if !self.classes.is_empty() {
+            s.push('.');
+            s.push_str(&self.classes);
+        }
+        s.push('>');
+        if !self.key.is_empty() {
+            s.push_str(&format!(" [{}]", self.key));
+        }
+        if !self.text.is_empty() {
+            s.push_str(&format!(" {}", self.text));
+        }
+        s
+    }
+}
+
+/// 페이지 메시지: 모듈 명령이거나, 뷰 어댑터가 직접 그리는 DOM 트리.
+pub enum PageEvent {
+    Command(Command),
+    DomTree(DomTree),
+}
+
+/// 페이지 메시지를 해석한다. `dom-tree` 는 저장하지 않는 표시용 데이터라 모듈을 거치지 않는다.
+pub fn parse_page_event(body: &str) -> Result<PageEvent, String> {
+    let msg: PageMessage =
+        serde_json::from_str(body).map_err(|e| format!("페이지 메시지 형식 오류: {e}"))?;
+    if msg.action == "dom-tree" {
+        return serde_json::from_str(&msg.payload)
+            .map(PageEvent::DomTree)
+            .map_err(|e| format!("DOM 트리 형식 오류: {e}"));
+    }
+    parse_page_message(body).map(PageEvent::Command)
 }
 
 /// 핀 표시를 적용할 스크립트.
@@ -82,12 +156,15 @@ struct PageMessage {
 /// 페이지가 보낸 메시지(`{"action", "payload"}` JSON 문자열)를 명령으로 바꾼다. 페이지가 보낼 수
 /// 있는 명령만 받는다(`open-file` 같은 명령은 거절).
 pub fn parse_page_message(body: &str) -> Result<Command, String> {
-    const FROM_PAGE: [ActionId; 5] = [
+    const FROM_PAGE: [ActionId; 7] = [
         actions::SYNC_COMMENTS,
         actions::UPSERT_COMMENT,
         actions::DELETE_COMMENT,
         actions::REPORT_ANCHORS,
         actions::REPORT_ANNOTATION,
+        actions::REPORT_ORDER,
+        // 핀 클릭 → 목록 선택.
+        actions::SELECT_COMMENT,
     ];
     let msg: PageMessage =
         serde_json::from_str(body).map_err(|e| format!("페이지 메시지 형식 오류: {e}"))?;
@@ -139,7 +216,7 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let s = init_script(&doc, &Identity::default(), false);
+        let s = init_script(&doc, &Identity::default(), false, true);
         let json = s
             .strip_prefix("window.__HTML_REVIEW_INIT__ = ")
             .unwrap()
@@ -150,6 +227,35 @@ mod tests {
         assert_eq!(v["records"][0]["id"], "fb-1");
         assert_eq!(v["projectName"], PROJECT_NAME);
         assert_eq!(v["markersVisible"], false);
+        assert_eq!(v["domTree"], true);
+    }
+
+    #[test]
+    fn dom_tree_messages_bypass_the_module() {
+        let body = serde_json::json!({
+            "action": "dom-tree",
+            "payload": serde_json::json!({"token": 3, "truncated": false, "nodes": [{
+                "id": "n1", "parent": "", "depth": 0, "tag": "div", "elementId": "cards",
+                "classes": "grid", "key": "card-A", "text": "", "children": 2
+            }]}).to_string(),
+        })
+        .to_string();
+        match parse_page_event(&body).unwrap() {
+            PageEvent::DomTree(t) => {
+                assert_eq!(t.token, 3);
+                assert_eq!(t.nodes[0].label(), "<div#cards.grid> [card-A]");
+            }
+            PageEvent::Command(_) => panic!("DOM 트리여야 함"),
+        }
+        let cmd = r#"{"action":"select-comment","payload":"fb-1"}"#;
+        assert!(
+            matches!(parse_page_event(cmd), Ok(PageEvent::Command(c)) if c.action == actions::SELECT_COMMENT)
+        );
+        assert!(parse_page_event(r#"{"action":"toggle-dom-tree","payload":""}"#).is_err());
+        assert_eq!(
+            bridge_call("inspectNode", &serde_json::json!("n1")),
+            "window.__htmlReview && window.__htmlReview.inspectNode(\"n1\");"
+        );
     }
 
     #[test]
@@ -166,6 +272,9 @@ mod tests {
             "cancelAnnotation",
             "setMarkersVisible",
             "elementInspector",
+            "commentOn",
+            "anchorElement",
+            "showPanel",
         ] {
             assert!(SITEPING_WIDGET_JS.contains(api), "위젯에 {api} 없음");
             assert!(BRIDGE_JS.contains(api), "브리지에 {api} 없음");

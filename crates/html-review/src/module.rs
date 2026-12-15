@@ -6,7 +6,10 @@ use crate::{
     },
     store::{self, AppDataStore, CommentStore, SidecarStore},
     time::now_iso,
-    view::{CommentRow, DocumentView, HtmlReviewViewState, PageRequest, PageRequestKind},
+    view::{
+        list_rows, CommentFilter, DocumentOrder, DocumentView, HtmlReviewViewState, PageRequest,
+        PageRequestKind,
+    },
 };
 use module_api::*;
 use serde::Deserialize;
@@ -42,12 +45,20 @@ pub mod actions {
     pub const TOGGLE_ANNOTATION: ActionId = ActionId("toggle-annotation");
     /// `Empty`: 사이드바 "핀 숨기기/표시". 페이지의 핀 표시를 뒤집는다.
     pub const TOGGLE_MARKERS: ActionId = ActionId("toggle-markers");
-    /// `Empty`: 사이드바 "상세 패널". 위젯 패널(필터·답글·해결·삭제)을 연다.
-    pub const OPEN_PANEL: ActionId = ActionId("open-panel");
     /// `Text`: `{"token", "active": bool}` — 페이지의 주석 모드 시작·끝 보고.
     pub const REPORT_ANNOTATION: ActionId = ActionId("report-annotation");
+    /// `Text`: `{"token", "id", "status": "open"|"resolved"}` — 사이드바의 해결·다시 열기.
+    pub const SET_COMMENT_STATUS: ActionId = ActionId("set-comment-status");
+    /// `Text`: `all` · `present` · `missing` — 목록 필터(세션 상태).
+    pub const SET_COMMENT_FILTER: ActionId = ActionId("set-comment-filter");
+    /// `Text`: 검색어(세션 상태). 빈 문자열이면 검색 해제.
+    pub const SET_COMMENT_SEARCH: ActionId = ActionId("set-comment-search");
+    /// `Text`: `{"token", "order": [{id, index}…]}` — 대상 요소의 문서 순서 보고.
+    pub const REPORT_ORDER: ActionId = ActionId("report-order");
+    /// `Empty`: 사이드바 DOM 트리 표시를 뒤집는다(설정 `showDomTree` 에 저장).
+    pub const TOGGLE_DOM_TREE: ActionId = ActionId("toggle-dom-tree");
 
-    pub const ALL: [ActionId; 11] = [
+    pub const ALL: [ActionId; 15] = [
         OPEN_FILE,
         CLOSE_FILE,
         SYNC_COMMENTS,
@@ -57,8 +68,12 @@ pub mod actions {
         SELECT_COMMENT,
         TOGGLE_ANNOTATION,
         TOGGLE_MARKERS,
-        OPEN_PANEL,
         REPORT_ANNOTATION,
+        SET_COMMENT_STATUS,
+        SET_COMMENT_FILTER,
+        SET_COMMENT_SEARCH,
+        REPORT_ORDER,
+        TOGGLE_DOM_TREE,
     ];
 }
 
@@ -70,6 +85,9 @@ pub mod settings_keys {
     /// 목록에 "대상 요소 없음" 을 표시한다.
     pub const SHOW_MISSING_TARGETS: &str = "showMissingTargets";
     pub const SHOW_MISSING_TARGETS_DEFAULT: bool = true;
+    /// 사이드바에 페이지 DOM 트리를 보인다.
+    pub const SHOW_DOM_TREE: &str = "showDomTree";
+    pub const SHOW_DOM_TREE_DEFAULT: bool = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -146,6 +164,13 @@ impl ModuleFactory for HtmlReviewFactory {
                         default: settings_keys::SHOW_MISSING_TARGETS_DEFAULT,
                     },
                 },
+                SettingSpec {
+                    key: settings_keys::SHOW_DOM_TREE,
+                    title: "사이드바에 DOM 트리 표시",
+                    kind: SettingKind::Toggle {
+                        default: settings_keys::SHOW_DOM_TREE_DEFAULT,
+                    },
+                },
             ],
             actions: vec![
                 view_action(actions::OPEN_FILE, "HTML 파일 열기", PayloadKind::Text),
@@ -157,11 +182,23 @@ impl ModuleFactory for HtmlReviewFactory {
                 view_action(actions::SELECT_COMMENT, "댓글 선택", PayloadKind::Text),
                 view_action(actions::TOGGLE_ANNOTATION, "새 댓글", PayloadKind::Empty),
                 view_action(actions::TOGGLE_MARKERS, "핀 표시 전환", PayloadKind::Empty),
-                view_action(actions::OPEN_PANEL, "상세 패널 열기", PayloadKind::Empty),
                 view_action(
                     actions::REPORT_ANNOTATION,
                     "주석 모드 보고",
                     PayloadKind::Text,
+                ),
+                view_action(
+                    actions::SET_COMMENT_STATUS,
+                    "댓글 해결·다시 열기",
+                    PayloadKind::Text,
+                ),
+                view_action(actions::SET_COMMENT_FILTER, "댓글 필터", PayloadKind::Text),
+                view_action(actions::SET_COMMENT_SEARCH, "댓글 검색", PayloadKind::Text),
+                view_action(actions::REPORT_ORDER, "문서 순서 보고", PayloadKind::Text),
+                view_action(
+                    actions::TOGGLE_DOM_TREE,
+                    "DOM 트리 표시 전환",
+                    PayloadKind::Empty,
                 ),
             ],
             // 앱 메뉴 "파일 닫기". 사이드바 항목을 만들지 않는다(계약 "명령과 탐색").
@@ -324,6 +361,10 @@ pub struct HtmlReviewModule {
     markers_visible: bool,
     next_page_request: u64,
     page_request: Option<PageRequest>,
+    filter: CommentFilter,
+    search: String,
+    order: Vec<DocumentOrder>,
+    records_sync: u64,
     view: HtmlReviewViewState,
 }
 
@@ -344,6 +385,15 @@ struct UpsertBody {
 #[derive(Deserialize)]
 struct DeleteBody {
     id: String,
+}
+#[derive(Deserialize)]
+struct StatusBody {
+    id: String,
+    status: String,
+}
+#[derive(Deserialize)]
+struct OrderBody {
+    order: Vec<DocumentOrder>,
 }
 #[derive(Deserialize)]
 struct AnnotationBody {
@@ -379,6 +429,10 @@ impl HtmlReviewModule {
             markers_visible: true,
             next_page_request: 0,
             page_request: None,
+            filter: CommentFilter::All,
+            search: String::new(),
+            order: Vec::new(),
+            records_sync: 0,
             view: HtmlReviewViewState::default(),
         }
     }
@@ -410,18 +464,33 @@ impl HtmlReviewModule {
             settings_keys::SHOW_MISSING_TARGETS,
             settings_keys::SHOW_MISSING_TARGETS_DEFAULT,
         );
+        let mut present_count = 0;
+        let mut total_count = 0;
         let (document, comments, missing_count) = match &self.document {
             None => (None, Vec::new(), 0),
             Some(d) => {
-                let rows: Vec<CommentRow> = d
-                    .comments
-                    .iter()
-                    .map(|c| CommentRow::from_comment(c, show_missing))
-                    .collect();
+                let rows = list_rows(
+                    &d.comments,
+                    &self.order,
+                    self.filter,
+                    &self.search,
+                    show_missing,
+                );
                 let missing = d
                     .comments
                     .iter()
                     .filter(|c| c.anchor_status() == AnchorStatus::Missing)
+                    .count();
+                total_count = d.comments.len();
+                present_count = d
+                    .comments
+                    .iter()
+                    .filter(|c| {
+                        matches!(
+                            c.anchor_status(),
+                            AnchorStatus::Present | AnchorStatus::Hidden
+                        )
+                    })
                     .count();
                 let view = DocumentView {
                     path: d.path.clone(),
@@ -446,6 +515,15 @@ impl HtmlReviewModule {
             annotating: self.annotating,
             markers_visible: self.markers_visible,
             page_request: self.page_request,
+            total_count,
+            present_count,
+            filter: self.filter,
+            search: self.search.clone(),
+            show_dom_tree: self.toggle(
+                settings_keys::SHOW_DOM_TREE,
+                settings_keys::SHOW_DOM_TREE_DEFAULT,
+            ),
+            records_sync: self.records_sync,
         };
         vec![HostEffect::Invalidate(SURFACE_MAIN)]
     }
@@ -510,6 +588,7 @@ impl HtmlReviewModule {
 
     /// 문서를 새로 열거나 닫으면 페이지 상태(주석 모드·핀 표시·남은 요청)를 처음으로 돌린다.
     fn reset_page_state(&mut self) {
+        self.order.clear();
         self.annotating = false;
         self.markers_visible = true;
         self.page_request = None;
@@ -631,8 +710,55 @@ impl Module for HtmlReviewModule {
             }
             self.markers_visible = !self.markers_visible;
             Ok(true)
-        } else if *action == actions::OPEN_PANEL {
-            self.request_page(PageRequestKind::OpenPanel)
+        } else if *action == actions::SET_COMMENT_STATUS {
+            let body: StatusBody = self.document_command(payload)?;
+            if !matches!(body.status.as_str(), "open" | "resolved") {
+                return Err(format!("알 수 없는 상태 `{}`", body.status));
+            }
+            let now = now_iso();
+            let d = self.doc_mut();
+            let c = d
+                .comments
+                .iter_mut()
+                .find(|c| c.id == body.id)
+                .ok_or_else(|| format!("댓글 `{}` 이 없음", body.id))?;
+            c.resolved_at = (body.status == "resolved").then(|| now.clone());
+            c.status = body.status;
+            c.updated_at = now;
+            self.records_sync += 1;
+            self.persist().map(|_| true)
+        } else if *action == actions::SET_COMMENT_FILTER {
+            let text = Self::text(payload)?;
+            self.filter = CommentFilter::parse(text)
+                .ok_or_else(|| format!("알 수 없는 필터 `{}`", text.trim()))?;
+            Ok(true)
+        } else if *action == actions::SET_COMMENT_SEARCH {
+            let text = Self::text(payload)?.trim().to_string();
+            if text == self.search {
+                Ok(false)
+            } else {
+                self.search = text;
+                Ok(true)
+            }
+        } else if *action == actions::REPORT_ORDER {
+            let body: OrderBody = self.document_command(payload)?;
+            if body.order == self.order {
+                Ok(false)
+            } else {
+                self.order = body.order;
+                Ok(true)
+            }
+        } else if *action == actions::TOGGLE_DOM_TREE {
+            let shown = self.toggle(
+                settings_keys::SHOW_DOM_TREE,
+                settings_keys::SHOW_DOM_TREE_DEFAULT,
+            );
+            let settings = self.settings.as_ref().ok_or("모듈이 시작되지 않음")?;
+            settings.write(
+                settings_keys::SHOW_DOM_TREE,
+                if shown { "false" } else { "true" },
+            )?;
+            Ok(true)
         } else if *action == actions::REPORT_ANNOTATION {
             let body: AnnotationBody = self.document_command(payload)?;
             if self.annotating == body.active {
@@ -670,6 +796,8 @@ impl Module for HtmlReviewModule {
             if self.selected.as_deref() == Some(body.id.as_str()) {
                 self.selected = None;
             }
+            // 사이드바에서 지웠으면 페이지 저장소에도 반영한다(페이지에서 지운 경우 다시 넣어도 같다).
+            self.records_sync += 1;
             self.persist().map(|_| true)
         } else if *action == actions::REPORT_ANCHORS {
             let body: ReportBody = self.document_command(payload)?;

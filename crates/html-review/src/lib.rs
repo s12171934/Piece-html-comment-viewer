@@ -15,4 +15,7 @@ pub use module::{
     SURFACE_MAIN,
 };
 pub use store::{AppDataStore, CommentStore, SidecarStore, StoreKind};
-pub use view::{CommentRow, DocumentView, HtmlReviewViewState, PageRequest, PageRequestKind};
+pub use view::{
+    list_rows, CommentFilter, CommentRow, DocumentOrder, DocumentView, HtmlReviewViewState,
+    PageRequest, PageRequestKind,
+};

@@ -180,11 +180,15 @@ fn log_state(s: &HtmlReviewViewState) {
         .map(|d| d.path.display().to_string())
         .unwrap_or_else(|| "-".into());
     eprintln!(
-        "[harness] 상태 rev={} 문서={} 댓글={} 대상없음={} 주석모드={} 핀표시={} 요청={:?} 오류={}",
+        "[harness] 상태 rev={} 문서={} 댓글={}/{} 대상없음={} 필터={} 검색={:?} 트리={} 주석모드={} 핀표시={} 요청={:?} 오류={}",
         s.revision,
         doc,
         s.comments.len(),
+        s.total_count,
         s.missing_count,
+        s.filter.as_str(),
+        s.search,
+        s.show_dom_tree,
         s.annotating,
         s.markers_visible,
         s.page_request.map(|r| (r.seq, r.kind)),
@@ -192,10 +196,16 @@ fn log_state(s: &HtmlReviewViewState) {
     );
     for row in &s.comments {
         eprintln!(
-            "[harness]   - {} \"{}\" {:?}{}",
+            "[harness]   - {} \"{}\" {:?} {}{}{}",
             row.id,
             row.message,
             row.anchor_status,
+            row.status,
+            if row.matched.is_empty() {
+                String::new()
+            } else {
+                format!(" 일치={}", row.matched.join("·"))
+            },
             if row.target_missing {
                 " [대상 요소 없음]"
             } else {

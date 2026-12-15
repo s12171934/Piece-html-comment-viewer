@@ -11,10 +11,22 @@ pub struct HtmlReviewViewState {
     /// 파일을 읽는 중.
     pub loading: bool,
     pub document: Option<DocumentView>,
-    /// 표시 순서(최신 먼저)의 댓글 행.
+    /// 필터·검색을 거친 표시 행. 대상 요소의 문서(DOM) 순서, 같은 요소는 작성 시각 순, 대상 요소
+    /// 없음·확인 전은 맨 아래(작성 시각 순).
     pub comments: Vec<CommentRow>,
-    /// 대상 요소를 찾지 못한 댓글 수.
+    /// 대상 요소를 찾지 못한 댓글 수(필터·검색 전).
     pub missing_count: usize,
+    /// 전체 댓글 수와 대상 요소 있음(숨김 포함) 수(필터·검색 전).
+    pub total_count: usize,
+    pub present_count: usize,
+    /// 목록 필터(세션 상태).
+    pub filter: CommentFilter,
+    /// 검색어(세션 상태). 비어 있으면 검색하지 않는다.
+    pub search: String,
+    /// 설정 `showDomTree`: 사이드바에 DOM 트리를 보인다.
+    pub show_dom_tree: bool,
+    /// 모듈이 바꾼 댓글(사이드바의 해결·삭제)을 페이지에 다시 넣어야 할 때 증가한다.
+    pub records_sync: u64,
     pub selected: Option<String>,
     /// 마지막 오류(열기·저장·명령).
     pub error: Option<String>,
@@ -40,7 +52,6 @@ pub struct PageRequest {
 pub enum PageRequestKind {
     StartAnnotation,
     CancelAnnotation,
-    OpenPanel,
 }
 
 /// 열린 문서.
@@ -58,6 +69,104 @@ pub struct DocumentView {
     pub records: Vec<Comment>,
 }
 
+/// 목록 필터.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommentFilter {
+    #[default]
+    All,
+    /// 대상 요소 있음(숨김 포함).
+    Present,
+    /// 대상 요소 없음.
+    Missing,
+}
+
+impl CommentFilter {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "all" => Some(Self::All),
+            "present" => Some(Self::Present),
+            "missing" => Some(Self::Missing),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Present => "present",
+            Self::Missing => "missing",
+        }
+    }
+    fn accepts(self, status: AnchorStatus) -> bool {
+        match self {
+            Self::All => true,
+            Self::Present => matches!(status, AnchorStatus::Present | AnchorStatus::Hidden),
+            Self::Missing => status == AnchorStatus::Missing,
+        }
+    }
+}
+
+/// 페이지가 보고한 대상 요소의 문서 순서(같은 요소면 같은 값).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct DocumentOrder {
+    pub id: String,
+    pub index: u64,
+}
+
+/// 댓글 목록 행을 만든다: 필터 → 검색 → 정렬.
+pub fn list_rows(
+    comments: &[Comment],
+    order: &[DocumentOrder],
+    filter: CommentFilter,
+    search: &str,
+    show_missing: bool,
+) -> Vec<CommentRow> {
+    let needle = search.trim().to_lowercase();
+    let mut rows: Vec<(Option<u64>, CommentRow)> = comments
+        .iter()
+        .filter(|c| filter.accepts(c.anchor_status()))
+        .filter_map(|c| {
+            let mut row = CommentRow::from_comment(c, show_missing);
+            if !needle.is_empty() {
+                row.matched = matches(c, &row, &needle);
+                if row.matched.is_empty() {
+                    return None;
+                }
+            }
+            // 대상 요소가 지금 없으면 순서도 없다(맨 아래).
+            let index = (c.anchor_status() != AnchorStatus::Missing)
+                .then(|| order.iter().find(|o| o.id == c.id).map(|o| o.index))
+                .flatten();
+            Some((index, row))
+        })
+        .collect();
+    rows.sort_by(|(ia, a), (ib, b)| match (ia, ib) {
+        (Some(x), Some(y)) => x.cmp(y).then_with(|| a.created_at.cmp(&b.created_at)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.created_at.cmp(&b.created_at),
+    });
+    rows.into_iter().map(|(_, r)| r).collect()
+}
+
+/// 검색어가 일치한 곳: 본문, 답글, 대상(태그·앵커 키·텍스트 일부).
+fn matches(c: &Comment, row: &CommentRow, needle: &str) -> Vec<&'static str> {
+    let mut hit = Vec::new();
+    if c.message.to_lowercase().contains(needle) {
+        hit.push("본문");
+    }
+    if c.replies
+        .iter()
+        .flatten()
+        .any(|r| r.body.to_lowercase().contains(needle))
+    {
+        hit.push("답글");
+    }
+    if row.target.to_lowercase().contains(needle) {
+        hit.push("대상");
+    }
+    hit
+}
+
 /// 목록의 한 행.
 #[derive(Clone, Debug)]
 pub struct CommentRow {
@@ -73,6 +182,8 @@ pub struct CommentRow {
     pub anchor_checked_at: Option<String>,
     /// 목록에 "대상 요소 없음" 으로 표시할지(`showMissingTargets` 반영).
     pub target_missing: bool,
+    /// 검색어가 일치한 곳(검색 중일 때만).
+    pub matched: Vec<&'static str>,
 }
 
 impl DocumentView {
@@ -112,6 +223,103 @@ impl CommentRow {
             anchor_status: status,
             anchor_checked_at: c.anchor_state.as_ref().map(|s| s.checked_at.clone()),
             target_missing: show_missing && status == AnchorStatus::Missing,
+            matched: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{model::AnchorState, Annotation, Reply};
+
+    fn comment(id: &str, created: &str, status: AnchorStatus, msg: &str) -> Comment {
+        Comment {
+            id: id.into(),
+            message: msg.into(),
+            created_at: created.into(),
+            annotations: vec![Annotation {
+                element_tag: "DIV".into(),
+                anchor_key: Some(format!("key-{id}")),
+                text_snippet: "본문 스니펫".into(),
+                ..Default::default()
+            }],
+            anchor_state: Some(AnchorState {
+                status,
+                checked_at: String::new(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn ids(rows: &[CommentRow]) -> Vec<&str> {
+        rows.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    #[test]
+    fn sorts_by_document_order_then_time_with_missing_last() {
+        let cs = vec![
+            comment("a", "2026-01-03", AnchorStatus::Present, "a"),
+            comment("b", "2026-01-01", AnchorStatus::Present, "b"),
+            comment("m1", "2026-01-05", AnchorStatus::Missing, "m1"),
+            comment("c", "2026-01-02", AnchorStatus::Present, "c"),
+            comment("m0", "2026-01-04", AnchorStatus::Missing, "m0"),
+        ];
+        // a 와 c 가 같은 요소(순서 0), b 는 뒤쪽 요소(순서 5).
+        let order = vec![
+            DocumentOrder {
+                id: "a".into(),
+                index: 0,
+            },
+            DocumentOrder {
+                id: "c".into(),
+                index: 0,
+            },
+            DocumentOrder {
+                id: "b".into(),
+                index: 5,
+            },
+            DocumentOrder {
+                id: "m1".into(),
+                index: 1,
+            },
+        ];
+        let rows = list_rows(&cs, &order, CommentFilter::All, "", true);
+        assert_eq!(ids(&rows), ["c", "a", "b", "m0", "m1"]);
+        let present = list_rows(&cs, &order, CommentFilter::Present, "", true);
+        assert_eq!(ids(&present), ["c", "a", "b"]);
+        let missing = list_rows(&cs, &order, CommentFilter::Missing, "", true);
+        assert_eq!(ids(&missing), ["m0", "m1"]);
+    }
+
+    #[test]
+    fn search_is_case_insensitive_and_reports_where_it_matched() {
+        let mut with_reply = comment("r", "2026-01-01", AnchorStatus::Present, "Hello");
+        with_reply.replies = Some(vec![Reply {
+            body: "환불 문구".into(),
+            ..Default::default()
+        }]);
+        let cs = vec![
+            with_reply,
+            comment("x", "2026-01-02", AnchorStatus::Missing, "other"),
+        ];
+        let rows = list_rows(&cs, &[], CommentFilter::All, "HELLO", true);
+        assert_eq!(ids(&rows), ["r"]);
+        assert_eq!(rows[0].matched, ["본문"]);
+        assert_eq!(
+            list_rows(&cs, &[], CommentFilter::All, "환불", true)[0].matched,
+            ["답글"]
+        );
+        // 대상 정보(앵커 키)도 찾는다. 필터와 AND.
+        assert_eq!(
+            ids(&list_rows(&cs, &[], CommentFilter::All, "key-x", true)),
+            ["x"]
+        );
+        assert!(list_rows(&cs, &[], CommentFilter::Present, "key-x", true).is_empty());
+        assert_eq!(
+            CommentFilter::parse("missing"),
+            Some(CommentFilter::Missing)
+        );
+        assert_eq!(CommentFilter::parse("bogus"), None);
     }
 }

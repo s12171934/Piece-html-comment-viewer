@@ -9,14 +9,17 @@
   if (!INIT || window.__htmlReview) return;
   var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.htmlReview;
 
-  function post(action, body) {
-    body.token = INIT.token;
+  function postText(action, text) {
     if (!handler) return;
     try {
-      handler.postMessage(JSON.stringify({ action: action, payload: JSON.stringify(body) }));
+      handler.postMessage(JSON.stringify({ action: action, payload: text }));
     } catch (e) {
       console.error("[html-review] postMessage 실패", e);
     }
+  }
+  function post(action, body) {
+    body.token = INIT.token;
+    postText(action, JSON.stringify(body));
   }
 
   // ---- 레코드 (SitePing FeedbackRecord). 날짜 필드는 Date 로 되살린다. ----
@@ -195,6 +198,114 @@
     return true;
   }
 
+  // --- 문서 순서(목록 정렬)와 DOM 트리 ---------------------------------
+  var WIDGET = null;
+  var orderTimer = null;
+  var lastOrderKey = "";
+  function scheduleOrder() {
+    clearTimeout(orderTimer);
+    orderTimer = setTimeout(reportOrder, 250);
+  }
+  /** 대상 요소의 문서 순서: 같은 요소면 같은 index. 대상이 없는 댓글은 빠진다. */
+  function reportOrder() {
+    if (!WIDGET) return;
+    var pairs = [];
+    records.forEach(function (r) {
+      var el = WIDGET.anchorElement(r.id);
+      if (el) pairs.push({ id: r.id, el: el });
+    });
+    var elements = [];
+    pairs.forEach(function (p) { if (elements.indexOf(p.el) < 0) elements.push(p.el); });
+    elements.sort(function (a, b) {
+      if (a === b) return 0;
+      return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+    });
+    var order = pairs.map(function (p) { return { id: p.id, index: elements.indexOf(p.el) }; });
+    order.sort(function (a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
+    var key = JSON.stringify(order);
+    if (key === lastOrderKey) return;
+    lastOrderKey = key;
+    post("report-order", { order: order });
+  }
+
+  var MAX_NODES = 3000;
+  var SKIP_TAGS = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, "SITEPING-WIDGET": 1, LINK: 1, META: 1 };
+  var nodeIds = new WeakMap();
+  var nodeRefs = new Map();
+  var nextNodeId = 0;
+  var domTreeOn = !!INIT.domTree;
+  var treeTimer = null;
+  var lastTreeKey = "";
+  function isChrome(el) {
+    return SKIP_TAGS[el.tagName] === 1 || el.id === "siteping-markers" || el.id === "sp-tooltip" ||
+      el.getAttribute("data-siteping-ignore") === "true";
+  }
+  function idOf(el) {
+    var id = nodeIds.get(el);
+    if (!id) {
+      nextNodeId += 1;
+      id = "n" + nextNodeId;
+      nodeIds.set(el, id);
+    }
+    nodeRefs.set(id, new WeakRef(el));
+    return id;
+  }
+  function nodeById(id) {
+    var ref = nodeRefs.get(id);
+    var el = ref && ref.deref();
+    return el && el.isConnected ? el : null;
+  }
+  function serializeTree() {
+    var nodes = [];
+    var truncated = false;
+    nodeRefs = new Map();
+    (function walk(el, depth, parent) {
+      if (nodes.length >= MAX_NODES) { truncated = true; return; }
+      if (isChrome(el)) return;
+      var id = idOf(el);
+      var text = "";
+      if (el.children.length === 0) text = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40);
+      var node = {
+        id: id, parent: parent, depth: depth, tag: el.tagName.toLowerCase(),
+        elementId: el.id || "", classes: Array.prototype.slice.call(el.classList, 0, 3).join("."),
+        key: el.getAttribute("data-feedback-anchor") || "", text: text, children: 0,
+      };
+      nodes.push(node);
+      for (var i = 0; i < el.children.length; i++) {
+        var before = nodes.length;
+        walk(el.children[i], depth + 1, id);
+        if (nodes.length > before) node.children += 1;
+      }
+    })(document.body, 0, "");
+    return { nodes: nodes, truncated: truncated };
+  }
+  function scheduleTree(delay) {
+    if (!domTreeOn) return;
+    clearTimeout(treeTimer);
+    treeTimer = setTimeout(function () {
+      var tree = serializeTree();
+      var key = JSON.stringify(tree);
+      if (key === lastTreeKey) return;
+      lastTreeKey = key;
+      // 모듈 명령이 아니라 뷰 어댑터가 직접 받는 표시용 데이터(저장하지 않음).
+      postText("dom-tree", JSON.stringify({ token: INIT.token, nodes: tree.nodes, truncated: tree.truncated }));
+    }, delay);
+  }
+  function observeDocument() {
+    var observer = new MutationObserver(function (list) {
+      var relevant = list.some(function (m) {
+        var t = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+        return t && !(t.closest && t.closest("siteping-widget,#siteping-markers,#sp-tooltip,[data-siteping-ignore=\"true\"]"));
+      });
+      if (!relevant) return;
+      scheduleOrder();
+      scheduleTree(400);
+    });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ["id", "class", "data-feedback-anchor"] });
+    if (domTreeOn) scheduleTree(0);
+  }
+
   function start() {
     if (!window.SitePing || typeof window.SitePing.initSiteping !== "function") {
       console.error("[html-review] SitePing 위젯이 없습니다");
@@ -212,12 +323,23 @@
       // 개발자도구식 요소 강조를 켠다.
       showFab: false,
       elementInspector: true,
+      // 목록·해결·삭제는 네이티브 사이드바가 맡는다: 위젯 패널을 띄우지 않는다.
+      showPanel: false,
+      // 입력 팝업은 댓글 텍스트만 받는다(유형은 "other").
+      commentOnly: true,
+      // 핀 하나 = 대상 요소 하나, 숫자는 그 요소의 댓글 수.
+      pinLabel: "count",
       getPageScope: function () { return { url: SCOPE_URL, urlPattern: null }; },
       identity: INIT.identity,
       onError: function (e) { console.error("[html-review] 위젯 오류", e); },
     });
     widget.on("markers:status", function (statuses) {
       post("report-anchors", { statuses: statuses });
+      scheduleOrder();
+    });
+    // 핀 클릭 → 사이드바 목록 선택.
+    document.addEventListener("sp-marker-click", function (e) {
+      if (e.detail && e.detail.feedbackId) postText("select-comment", e.detail.feedbackId);
     });
     // 주석 모드의 시작·끝(사이드바 버튼, Esc, 입력 팝업 저장·취소 어느 경로든)을 보고해
     // 사이드바 버튼 상태를 맞춘다.
@@ -228,6 +350,8 @@
       post("report-annotation", { active: false });
     });
     if (INIT.markersVisible === false) widget.setMarkersVisible(false);
+    WIDGET = widget;
+    observeDocument();
     window.__htmlReview = {
       widget: widget,
       store: store,
@@ -236,7 +360,29 @@
       startAnnotation: function () { return widget.startAnnotation(); },
       cancelAnnotation: function () { widget.cancelAnnotation(); },
       setMarkersVisible: function (visible) { widget.setMarkersVisible(!!visible); },
-      openPanel: function () { widget.open(); },
+      inspectComment: function (id) {
+        widget.inspect(id ? widget.anchorElement(id) : null);
+      },
+      inspectNode: function (id) {
+        widget.inspect(id ? nodeById(id) : null);
+      },
+      commentOnNode: function (id) {
+        var el = nodeById(id);
+        if (el) widget.commentOn(el);
+      },
+      setRecords: function (list) {
+        records = (list || []).map(function (r) {
+          r = revive(r);
+          r.url = SCOPE_URL;
+          return r;
+        });
+        widget.refresh();
+      },
+      setDomTree: function (on) {
+        domTreeOn = !!on;
+        lastTreeKey = "";
+        if (domTreeOn) scheduleTree(0);
+      },
     };
   }
 

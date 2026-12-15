@@ -21,6 +21,22 @@
 네트워크와 `localStorage` 는 쓰지 않는다. 브리지(`assets/bridge.js`)가 페이지 안에서 `SitepingStore` 를 구현해 변경마다
 스냅샷을 네이티브로 보내고, 위젯의 `markers:status` 이벤트를 앵커 상태 보고로 보낸다.
 
+### 화면 구성
+
+위젯의 플로팅 버튼(FAB)과 상세 패널은 끄고(`showFab: false`, `showPanel: false`), 조작은 모두 웹뷰 밖 네이티브 사이드바에 둔다.
+
+- **＋ 새 댓글**: 주석 모드를 켜고 끈다(`toggle-annotation`). 페이지에서 Esc 로 끄면 `report-annotation` 으로 버튼도 돌아온다.
+  주석 모드에서는 마우스 아래 요소를 개발자도구처럼 margin·border·content 상자와 `태그#id.class [앵커 키]  W × H` 라벨로
+  강조하고, 클릭한 그 요소가 앵커가 된다. 입력은 댓글 본문만 받는다(유형은 `other` 고정).
+- **핀 숨기기/표시**: `toggle-markers`. 핀 숫자는 그 요소에 달린 댓글 수다(같은 요소의 핀은 하나로 합침, 답글은 세지 않음).
+- **필터·검색**: 전체/대상 있음/대상 없음(개수 표시, `set-comment-filter`)과 검색칸(`set-comment-search`, 본문·답글·대상
+  정보, 대소문자 무시, 한글 조합 중에는 확정하지 않음). 둘은 AND 로 묶이고 세션 상태다(저장하지 않음).
+- **목록**: 대상 요소의 문서 순서(같은 요소는 작성 시각 순, 대상 요소 없음은 맨 아래). 순서는 페이지가 계산해
+  `report-order` 로 보내고 DOM 이 바뀌면 다시 보낸다. 행에 마우스를 올리면 페이지에서 그 요소를 강조하고, 행마다
+  보기·해결(다시 열기)·삭제 버튼이 있다.
+- **DOM 트리**: 설정 `showDomTree` 로 켜는 사이드바 트리(`toggle-dom-tree`). 위젯 노드는 빼고, 변경은 400 ms 디바운스로
+  반영한다. 행에 마우스를 올리면 요소를 강조하고, 우클릭 메뉴 **이 요소에 댓글 달기** 로 그 요소에 바로 댓글을 단다.
+
 ## 빌드와 테스트
 
 Rust stable(rustup)이 필요하다.
@@ -87,7 +103,7 @@ module-api = { path = "crates/module-api" }
 | `HtmlReviewFactory::new(data_root)` / `HtmlReviewFactory::boxed(data_root)` | `html_review` | 등록 목록에 넣을 `ModuleFactory`. `data_root` 는 셸이 정한 이 모듈 전용 기능 데이터 폴더(앱 데이터 저장소 루트). 설정 범위 `modules/mac-html-review/` 와 겹치지 않게 한다. 생성·`descriptor`·`create` 는 파일·스레드를 만들지 않는다. |
 | `MODULE_ID`(`mac-html-review`), `SURFACE_MAIN`(`main`, `Content`) | `html_review` | 표시 키 `(ModuleId, SurfaceId)` |
 | `HtmlReviewViewState` | `html_review` | `SurfaceSpec.state_type`. 어댑터가 `downcast_ref` 로 읽는다. |
-| `actions::*`, `settings_keys::*` | `html_review` | 명령 ID, 설정 키(`storeBesideFile`, `showMissingTargets`, 모두 `Toggle`) |
+| `actions::*`, `settings_keys::*` | `html_review` | 명령 ID, 설정 키(`storeBesideFile`, `showMissingTargets`, `showDomTree`, 모두 `Toggle`) |
 | `open_file_command(path)` | `html_review` | 파일 선택 UI 에서 고른 경로로 `open-file` 명령을 만든다. 뷰 송신기로 보낸다. |
 | `HtmlReviewViewFactory`, `HtmlReviewSurface` | `html_review_webview`(macOS) | `main` 표면의 AppKit 뷰(WKWebView + 댓글 목록). `view_api::ModuleViewFactory` 는 계약이 그림으로만 정한 트레이트의 임시 정의라, 셸 정의로 바꿀 때 얇은 감싸개를 둔다. |
 
@@ -105,8 +121,8 @@ module-api = { path = "crates/module-api" }
 - **앱 메뉴**: `Binding::Menu(close-file)` 을 활성 상태일 때 앱 메뉴 **파일 닫기** 로 연결하고 `Source::Menu` 로 전달한다.
 - **파일 열기 UI**: 계약에는 파일 선택 패널을 여는 `HostEffect` 나 동적 인자를 갖는 메뉴 연결이 없다. 셸(또는 셸이 허용한
   공용 컴포넌트)이 `NSOpenPanel` 로 경로를 받아 `main` 의 뷰 송신기로 `open_file_command(path)` 를 보낸다.
-- **설정 탭**: 설치된 동안 선언 순서대로 두 스위치를 그리고 `"true"`/`"false"` 로 저장한다. 활성 모듈은 다음 열기
-  (`storeBesideFile`)나 다음 화면 갱신(`showMissingTargets`) 때 새 값을 읽는다.
+- **설정 탭**: 설치된 동안 선언 순서대로 세 스위치를 그리고 `"true"`/`"false"` 로 저장한다. 활성 모듈은 다음 열기
+  (`storeBesideFile`)나 다음 화면 갱신(`showMissingTargets`, `showDomTree`) 때 새 값을 읽는다.
 - **명령 전달**: 뷰 명령은 장착 시 발급한 송신기로만 받고 `Source::View(main)`·시각을 붙인다. 교체된 뷰,
   `views` 밖 표면, 선언과 다른 인자는 거절한다(`module_host::check_view_command`).
 - **효과**: 이 모듈은 `Invalidate(main)` 만 보낸다. 같은 차례의 갱신을 모아 보이는 표면만 다시 그린다.
