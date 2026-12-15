@@ -727,7 +727,7 @@ fn piece_manifest_matches_module_declaration() {
     let build = v["runtimeBuild"]["manifestPath"]
         .as_str()
         .expect("runtimeBuild.manifestPath");
-    assert!(build.split('/').last() == Some("Cargo.toml"));
+    assert!(build.split('/').next_back() == Some("Cargo.toml"));
     assert!(build
         .split('/')
         .all(|p| !p.is_empty() && p != "." && p != ".."));
