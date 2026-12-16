@@ -10,6 +10,9 @@
 //!   보드처럼 모듈에 따로 알리지 않는다. 모듈은 다음에 설정을 읽을 때 반영한다.
 //!
 //! 보드에 없는 사이드바 이름·색 편집이나 텍스트·선택 설정은 두지 않는다.
+//!
+//! 열 머리의 버튼으로 열을 접고 편다(하네스 전용). 접힌 열은 그 버튼만 남은 좁은 띠가 되고,
+//! 접힘 상태는 `<data-dir>/board/layout.json` 에 두어 다음 실행에 복원한다.
 
 use module_api::Settings;
 use module_host::{FileSettings, PieceManifest, PiecePresentation};
@@ -18,14 +21,16 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSBox, NSBoxType, NSButton, NSCellImagePosition, NSColor,
-    NSControlStateValueOff, NSControlStateValueOn, NSFont, NSImage, NSLayoutAttribute, NSStackView,
-    NSTextField, NSUserInterfaceLayoutOrientation, NSView,
+    NSControlStateValueOff, NSControlStateValueOn, NSFont, NSImage, NSLayoutAttribute,
+    NSLayoutConstraint, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSEdgeInsets, NSObject, NSObjectProtocol, NSString};
-use std::{collections::BTreeMap, fs, path::PathBuf, rc::Rc};
+use std::{cell::Cell, collections::BTreeMap, fs, path::PathBuf, rc::Rc};
 
 /// 보드 대역 열 너비.
 pub const BOARD_WIDTH: f64 = 230.0;
+/// 접힌 보드 대역 열 너비(펼치기 버튼만 남는다).
+const COLLAPSED_WIDTH: f64 = 36.0;
 
 /// 하네스가 빌드될 때의 저장소 `piece.json`(보드는 설치 커밋의 것을 읽는다).
 pub const PIECE_JSON: &str = include_str!("../../../piece.json");
@@ -58,6 +63,29 @@ impl Visibility {
     }
 }
 
+/// 하네스가 소유한 보드 대역 열 상태(접힘).
+struct ColumnLayout {
+    path: PathBuf,
+}
+
+impl ColumnLayout {
+    fn collapsed(&self) -> bool {
+        fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("collapsed")?.as_bool())
+            .unwrap_or(false)
+    }
+
+    fn store(&self, collapsed: bool) -> Result<(), String> {
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::json!({ "collapsed": collapsed }).to_string();
+        fs::write(&self.path, json).map_err(|e| e.to_string())
+    }
+}
+
 pub struct BoardIvars {
     manifest: PieceManifest,
     presentation: PiecePresentation,
@@ -69,6 +97,13 @@ pub struct BoardIvars {
     /// `presentation.settings` 순서(버튼 tag 가 위치).
     switches: Vec<Retained<NSButton>>,
     status: Retained<NSTextField>,
+    column: Retained<NSStackView>,
+    column_width: Retained<NSLayoutConstraint>,
+    collapse_button: Retained<NSButton>,
+    /// 접으면 숨기는 것: 머리 제목과 머리 아래 전부.
+    body: Vec<Retained<NSView>>,
+    layout: ColumnLayout,
+    collapsed: Cell<bool>,
 }
 
 define_class!(
@@ -82,6 +117,17 @@ define_class!(
     unsafe impl NSObjectProtocol for Board {}
 
     impl Board {
+        #[unsafe(method(toggleCollapsed:))]
+        fn toggle_collapsed(&self, _sender: &NSButton) {
+            let i = self.ivars();
+            let collapsed = !i.collapsed.get();
+            if let Err(e) = i.layout.store(collapsed) {
+                eprintln!("[board] 접힘 상태를 저장할 수 없습니다: {e}");
+            }
+            eprintln!("[board] 보드 대역 접힘 = {collapsed}");
+            self.set_collapsed(collapsed);
+        }
+
         #[unsafe(method(sidebarSwitchChanged:))]
         fn sidebar_switch_changed(&self, sender: &NSButton) {
             let on = sender.state() == NSControlStateValueOn;
@@ -164,8 +210,26 @@ impl Board {
             b
         };
 
+        // 머리: 접기 버튼과 제목.
+        let collapse_button = NSButton::new(mtm);
+        collapse_button.setBordered(false);
+        collapse_button.setImage(
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns("sidebar.left"), None)
+                .as_deref(),
+        );
+        collapse_button.setImagePosition(NSCellImagePosition::ImageOnly);
+        // SAFETY: 대상(Board)은 아래에서 붙이고, 창이 사는 동안 Host 가 소유한다.
+        unsafe { collapse_button.setAction(Some(sel!(toggleCollapsed:))) };
+        let title = label("사이드바 (보드 대역)", false);
+        let header = NSStackView::new(mtm);
+        header.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        header.setSpacing(6.0);
+        header.addArrangedSubview(&collapse_button);
+        header.addArrangedSubview(&title);
+        column.addArrangedSubview(&header);
+        let first_body = column.arrangedSubviews().len();
+
         // 사이드바: 보드 고정 항목 대신 이 피스 항목 하나만 그린다.
-        column.addArrangedSubview(&label("사이드바 (보드 대역)", false));
         let item = NSButton::new(mtm);
         item.setTitle(&ns(&manifest.title));
         item.setBordered(false);
@@ -226,6 +290,16 @@ impl Board {
         status.setTextColor(Some(&NSColor::systemRedColor()));
         column.addArrangedSubview(&status);
 
+        let mut body: Vec<Retained<NSView>> =
+            vec![Retained::into_super(Retained::into_super(title))];
+        body.extend(column.arrangedSubviews().iter().skip(first_body));
+        let column_width = column.widthAnchor().constraintEqualToConstant(BOARD_WIDTH);
+        column_width.setActive(true);
+        let layout = ColumnLayout {
+            path: data_dir.join("board/layout.json"),
+        };
+        let collapsed = layout.collapsed();
+
         let board = Self::alloc(mtm).set_ivars(BoardIvars {
             manifest,
             presentation,
@@ -238,19 +312,55 @@ impl Board {
             sidebar_switch,
             switches,
             status,
+            column: column.clone(),
+            column_width,
+            collapse_button,
+            body,
+            layout,
+            collapsed: Cell::new(collapsed),
         });
         let board: Retained<Self> = unsafe { msg_send![super(board), init] };
         let i = board.ivars();
         let target: &objc2::runtime::AnyObject = board.as_ref();
-        for b in i.sidebar_switch.iter().chain(i.switches.iter()) {
+        for b in i
+            .sidebar_switch
+            .iter()
+            .chain(i.switches.iter())
+            .chain([&i.collapse_button])
+        {
             unsafe { b.setTarget(Some(target)) };
         }
-        column
-            .widthAnchor()
-            .constraintEqualToConstant(BOARD_WIDTH)
-            .setActive(true);
+        board.set_collapsed(collapsed);
         board.refresh();
         Ok((board, column))
+    }
+
+    /// 열을 접거나 편다. 접힌 열은 펼치기 버튼만 남은 좁은 띠다(모듈 뷰가 그만큼 넓어진다).
+    fn set_collapsed(&self, collapsed: bool) {
+        let i = self.ivars();
+        i.collapsed.set(collapsed);
+        for v in &i.body {
+            v.setHidden(collapsed);
+        }
+        let side = if collapsed { 8.0 } else { 12.0 };
+        i.column.setEdgeInsets(NSEdgeInsets {
+            top: 14.0,
+            left: side,
+            bottom: 12.0,
+            right: side,
+        });
+        i.column_width.setConstant(if collapsed {
+            COLLAPSED_WIDTH
+        } else {
+            BOARD_WIDTH
+        });
+        let tip = ns(if collapsed {
+            "보드 대역 펼치기"
+        } else {
+            "보드 대역 접기"
+        });
+        i.collapse_button.setToolTip(Some(&tip));
+        i.collapse_button.setAccessibilityLabel(Some(&tip));
     }
 
     fn set_status(&self, text: &str) {
