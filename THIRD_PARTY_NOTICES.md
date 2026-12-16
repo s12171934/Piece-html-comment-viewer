@@ -5,10 +5,10 @@
 - 원본: https://github.com/siteping/siteping (MIT)
 - 사용한 포크: https://github.com/s12171934/siteping
   - 기준 커밋: `c55dd264fc8391a84591f0d020d93ec1a9381e28` (main)
-  - 빌드한 커밋: `45ecd8aee483fb1188edbc3b1c41de6869ee5117` (브랜치 `feat/trim-2`,
+  - 빌드한 커밋: `77bb9fa4c02c623ae09689c9b5cab2f8ca8f9c96` (브랜치 `feat/trim-2`,
     `feat/sidebar-controls-trim` → `feat/marker-status` 위)
     추가한 것: 공개 이벤트 `markers:status`, 설정 `strictAnchorKey`, `showFab`, `showPanel`, `commentOnly`,
-    `pinLabel`, `elementInspector`(개발자도구식 요소 강조), 인스턴스 메서드 `startAnnotation`·`cancelAnnotation`·
+    `pinLabel`, `elementInspector`(마우스 아래 요소 강조), 인스턴스 메서드 `startAnnotation`·`cancelAnnotation`·
     `setMarkersVisible`·`anchorElement`·`inspect`·`commentOn`.
     걷어낸 것(이 모듈이 쓰지 않는 기능, `feat/trim-2` 에서 코드째 삭제):
     화면 캡처(`screenshot.ts`)와 html2canvas-pro, 패널(목록·상세·스레드·일괄 처리·정렬·통계·내보내기),
@@ -18,10 +18,12 @@
     드래그로 그린 영역의 앵커는 `data-feedback-anchor` 조상보다 먼저 영역을 담는 가장 안쪽 요소로 잡는다
     (`findAnchorElement`, 리프 우선, 171527c). 키는 그대로 앵커에 기록된다.
     클릭·`commentOn` 도 SVG 안의 가장 안쪽 요소(`rect`·`circle`·`text` 등)를 그대로 대상으로 삼는다(45ecd8a).
+    요소 강조(`elementInspector`·`inspect`)는 댓글 입력 때의 선택 사각형과 같은 강조색 둥근 상자 하나로 그린다
+    (마진·패딩 색과 태그·크기 라벨 없음, 77bb9fa).
 - 빌드: 포크 루트에서 `bun install && bun run build` → `packages/widget/dist/index.global.js`
   (`@siteping/widget` 0.12.7, 전역 `SitePing`, bun 1.3.11). 마지막 줄의 `//# sourceMappingURL=` 만 지우고 복사했다.
   `30704df` 로 빌드하면 이전 복사본(`3699c097…e6da`)과 같은 해시가 나온다.
-- 복사본 SHA-256: `12f40bfa0310e075197610785f50fc805bc3d779e01d307fac5d1503260c66a0`
+- 복사본 SHA-256: `e0d228c362b3374d0d86ff059e5b9b2b1b6fee47a959e1b8edebeadee4ba25ae`
 
 ```text
 MIT License

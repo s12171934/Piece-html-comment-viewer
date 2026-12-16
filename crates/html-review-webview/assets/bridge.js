@@ -336,9 +336,27 @@
     }
     return null;
   }
+  // 메뉴가 떠 있는 동안 대상 요소를 위젯 강조(댓글 입력 때의 선택 사각형과 같은 모양)로 보여 준다.
+  // 네이티브가 메뉴를 닫을 때 clearContextHighlight 를 부른다.
+  var contextHighlighted = false;
+  function showContextHighlight(el) {
+    if (!WIDGET) return;
+    WIDGET.inspect(el);
+    contextHighlighted = !!el;
+  }
+  function clearContextHighlight() {
+    if (!contextHighlighted) return;
+    contextHighlighted = false;
+    if (WIDGET) WIDGET.inspect(null);
+  }
   document.addEventListener("contextmenu", function (e) {
     var el = elementAtPoint(e.clientX, e.clientY);
     contextTarget = el ? new WeakRef(el) : null;
+    showContextHighlight(el);
+    // 페이지가 기본 메뉴를 막으면 네이티브 메뉴가 뜨지 않으므로 표시를 바로 거둔다.
+    setTimeout(function () {
+      if (e.defaultPrevented) clearContextHighlight();
+    }, 0);
   }, true);
   var annotating = false;
   function commentOnContextTarget() {
@@ -374,7 +392,7 @@
       // 비슷한 다른 요소로 옮기지 않고 핀을 숨기며 markers:status 가 missing 을 보고한다.
       strictAnchorKey: true,
       // 핀 조작은 네이티브 사이드바가 맡는다: 플로팅 버튼을 그리지 않고, 새 댓글 모드에서
-      // 개발자도구식 요소 강조를 켠다.
+      // 마우스 아래 요소 강조를 켠다(댓글 입력 때의 선택 사각형과 같은 모양).
       showFab: false,
       elementInspector: true,
       // 목록·해결·삭제는 네이티브 사이드바가 맡는다: 위젯 패널을 띄우지 않는다.
@@ -427,6 +445,7 @@
         if (el) widget.commentOn(el);
       },
       commentOnContextTarget: commentOnContextTarget,
+      clearContextHighlight: clearContextHighlight,
       setRecords: function (list) {
         records = (list || []).map(function (r) {
           r = revive(r);

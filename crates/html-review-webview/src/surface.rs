@@ -180,6 +180,13 @@ define_class!(
             menu.insertItem_atIndex(&item, 0);
         }
 
+        /// 메뉴가 닫히면(항목을 골랐든 아니든) 우클릭 대상 강조를 거둔다.
+        #[unsafe(method(didCloseMenu:withEvent:))]
+        fn did_close_menu(&self, menu: &NSMenu, event: Option<&NSEvent>) {
+            let _: () = unsafe { msg_send![super(self), didCloseMenu: menu, withEvent: event] };
+            eval(self, &bridge_call("clearContextHighlight", &serde_json::Value::Null));
+        }
+
         /// ⌘+ · ⌘- 는 페이지 확대 단계를, ⌘0 은 페이지 확대와 핀치 배율을 실제 크기로 되돌린다
         /// (Safari 와 같다). 창의 뷰들이 메뉴보다 먼저 받으므로 호스트(보드) 메뉴가 없어도 동작한다.
         #[unsafe(method(performKeyEquivalent:))]
