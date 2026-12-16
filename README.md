@@ -10,7 +10,7 @@ Peace Piece 보드의 **둘러보기**에 이 저장소의 GitHub 주소를 등�
 
 상단의 **파일**과 **댓글** 버튼으로 문서 양쪽 패널을 열고 닫습니다. 화면이 좁으면 패널이 미리보기 위로 열리고, 화면이 넓으면 문서와 나란히 표시됩니다. **파일 열기…**에서 HTML 파일을 여러 개 선택할 수 있습니다. **새 댓글**을 누르고 미리보기에서 요소를 탭하면 하단에 입력창이 열립니다. 댓글은 해당 보드의 웹 저장소에 저장되며, 목록의 **보기**를 누르면 해당 요소로 이동합니다. 미리보기는 HTML 본문과 인라인 스타일을 표시하며 문서의 스크립트와 외부 리소스 실행을 차단합니다.
 
-피스 설정의 **선택한 요소 강조**는 선택한 요소의 테두리를 표시합니다. **대상이 없는 댓글 표시**를 끄면 열린 문서에서 대상을 찾을 수 없는 댓글이 목록에서 숨겨집니다. 두 설정은 기본적으로 켜져 있으며, 변경 즉시 열린 문서에 적용됩니다. iPhone 피스의 업데이트 버전은 `ios.web.version`에 선언합니다.
+피스 설정의 **선택한 요소 강조**는 선택한 요소의 테두리를 표시합니다. **대상이 없는 댓글 표시**를 끄면 열린 문서에서 대상을 찾을 수 없는 댓글이 목록에서 숨겨집니다. 두 설정은 기본적으로 켜져 있으며, 변경 즉시 열린 문서에 적용됩니다.
 
 ## 구성
 
@@ -25,12 +25,12 @@ Peace Piece 보드의 **둘러보기**에 이 저장소의 GitHub 주소를 등�
 
 저장소 루트의 `piece.json` 은 현재 보드(Swift 프로토타입)의 [피스 저장소 선언](../mac-module-shell/docs/module-contract.md#피스-저장소-선언)이다.
 `id` 는 `ModuleId` 와, `title` 은 `ModuleDescriptor.title` 과 같아야 한다(테스트가 확인).
-`version` 은 피스 버전(`0.0.0` 형식)이다. 보드는 원격 기본 브랜치의 버전이 설치 버전보다 높을 때만 업데이트하므로,
-배포할 변경마다 올린다. 실행 파일은 두 선언을 함께 둔다([실행 파일 배포](../mac-module-shell/docs/module-contract.md#실행-파일-배포)).
+macOS와 iPhone은 `piece.json` 최상위의 `version`(`0.0.0` 형식)을 공유한다. 보드는 원격 기본 브랜치의 버전이 설치 버전보다 높을 때만 업데이트하므로,
+어느 플랫폼에서든 배포할 변경이 있으면 이 값을 올린다. macOS 실행 파일은 두 선언을 함께 둔다([실행 파일 배포](../mac-module-shell/docs/module-contract.md#실행-파일-배포)).
 
 - `runtimeRelease.asset`(`piece-runtime.dylib`): 보드가 먼저 `v<version>` 태그 GitHub 릴리스에서 이 자산을 받는다.
   설치하는 Mac 에 Rust 가 없어도 된다. 릴리스는 `.github/workflows/piece-release.yml`(셸 `templates/piece-release.yml`
-  복사본)이 만든다: `piece.json` 의 `version` 과 같은 태그(`v0.0.7`)를 push 하면 macOS 러너에서
+  복사본)이 만든다: `piece.json` 의 `version` 에 `v` 를 붙인 태그를 push 하면 macOS 러너에서
   `cargo build --locked --lib --release --target aarch64-apple-darwin` 으로 빌드해 필수 함수를 검사하고 올린다.
   보드는 기본 브랜치의 버전으로 릴리스를 찾으므로, **버전을 올린 커밋을 main 에 push 한 뒤 같은 태그를 push** 한다.
   태그 릴리스가 올라가기 전에 업데이트하면 보드는 소스 빌드로 대신한다.

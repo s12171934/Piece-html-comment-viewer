@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "mac-html-review",
   "title": "HTML 리뷰",
-  "version": "0.0.9",
+  "version": "0.0.12",
   "entryPoint": "crates/html-review/src/lib.rs",
   "runtimeRelease": {
     "asset": "piece-runtime.dylib"
@@ -13,7 +13,6 @@
   "ios": {
     "web": {
       "entryPoint": "web/index.html",
-      "version": "0.0.11",
       "settings": [
         {
           "key": "highlightSelection",
