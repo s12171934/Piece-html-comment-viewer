@@ -13,7 +13,7 @@
   "ios": {
     "web": {
       "entryPoint": "web/index.html",
-      "version": "0.0.10",
+      "version": "0.0.11",
       "settings": [
         {
           "key": "highlightSelection",
