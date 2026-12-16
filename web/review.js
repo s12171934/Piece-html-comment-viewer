@@ -16,8 +16,22 @@ let openRequest = 0;
 let documentKey = "";
 let notes = [];
 let selected = null;
-let originalOutline = "";
-let originalOffset = "";
+let restoreHighlight = null;
+let showMissingTargets = settingEnabled("showMissingTargets");
+
+function settingEnabled(key) {
+  const value = window.pieceSettings?.[key];
+  return typeof value === "boolean" ? value : true;
+}
+
+addEventListener("piece-settings-change", () => {
+  updateHighlight();
+  const showMissing = settingEnabled("showMissingTargets");
+  if (showMissing !== showMissingTargets) {
+    showMissingTargets = showMissing;
+    renderNotes();
+  }
+});
 
 fileInput.addEventListener("change", async () => {
   const file = fileInput.files[0];
@@ -43,16 +57,15 @@ fileInput.addEventListener("change", async () => {
     preview.srcdoc = "<!doctype html><meta charset='utf-8'>"
       + "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; "
       + "style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\">"
+      + `<meta name="html-review-request" content="${request}">`
       + html;
-    scroller.hidden = false;
-    filename.textContent = file.name;
     try {
       const saved = JSON.parse(localStorage.getItem(documentKey) ?? "[]");
       if (Array.isArray(saved)) notes = saved.filter(isNote);
     } catch {
       status.textContent = "저장한 댓글을 읽을 수 없습니다.";
     }
-    renderNotes();
+    filename.textContent = file.name;
   } catch {
     if (request === openRequest) filename.textContent = "HTML 파일을 열 수 없습니다.";
   }
@@ -73,7 +86,13 @@ function sizePreview() {
   scroller.scrollTop = scrollTop;
 }
 
-preview.addEventListener("load", sizePreview);
+preview.addEventListener("load", () => {
+  const request = preview.contentDocument?.querySelector('meta[name="html-review-request"]')?.content;
+  if (request !== String(openRequest) || !documentKey) return;
+  scroller.hidden = false;
+  sizePreview();
+  renderNotes();
+});
 addEventListener("resize", sizePreview);
 scroller.addEventListener("click", (event) => {
   const doc = preview.contentDocument;
@@ -83,21 +102,31 @@ scroller.addEventListener("click", (event) => {
 });
 
 function choose(element) {
-  if (selected) {
-    selected.style.outline = originalOutline;
-    selected.style.outlineOffset = originalOffset;
-  }
   selected = element;
   selection.textContent = element
     ? "선택: " + elementLabel(element)
     : "미리보기에서 댓글을 달 요소를 선택하세요.";
   input.disabled = add.disabled = !element;
-  if (element) {
-    originalOutline = element.style.outline;
-    originalOffset = element.style.outlineOffset;
-    element.style.outline = "2px solid #2865cf";
-    element.style.outlineOffset = "-2px";
-  }
+  updateHighlight();
+}
+
+function updateHighlight() {
+  restoreHighlight?.();
+  restoreHighlight = null;
+  const element = selected;
+  if (!element || !settingEnabled("highlightSelection")) return;
+
+  // The preview runs no code, so the saved attribute preserves all of the document's inline styles.
+  const style = element.getAttribute("style");
+  const highlighted = document.createElement("span").style;
+  highlighted.cssText = style ?? "";
+  highlighted.setProperty("outline", "2px solid #2865cf", "important");
+  highlighted.setProperty("outline-offset", "-2px", "important");
+  element.setAttribute("style", highlighted.cssText);
+  restoreHighlight = () => {
+    if (style === null) element.removeAttribute("style");
+    else element.setAttribute("style", style);
+  };
 }
 
 function elementLabel(element) {
@@ -131,25 +160,39 @@ form.addEventListener("submit", (event) => {
 });
 
 function renderNotes() {
-  empty.hidden = notes.length > 0;
-  list.replaceChildren(...notes.map((note) => {
+  if (scroller.hidden) {
+    list.replaceChildren();
+    empty.hidden = notes.length > 0;
+    empty.textContent = "아직 댓글이 없습니다.";
+    return;
+  }
+
+  const body = preview.contentDocument?.body;
+  const rows = [];
+  for (const note of notes) {
+    const element = note.path.reduce((node, index) => node?.children[index], body);
+    const hasTarget = element && elementLabel(element) === note.label;
+    if (!hasTarget && !showMissingTargets) continue;
+
     const row = document.createElement("li");
     const text = document.createElement("p");
-    const target = document.createElement("button");
     text.textContent = note.text;
-    target.textContent = note.label;
-    target.type = "button";
-    target.addEventListener("click", () => {
-      const element = note.path.reduce((node, index) => node?.children[index], preview.contentDocument?.body);
-      if (element) {
+    const target = document.createElement(hasTarget ? "button" : "p");
+    target.textContent = hasTarget ? note.label : `${note.label} · 대상 요소 없음`;
+    if (hasTarget) {
+      target.type = "button";
+      target.addEventListener("click", () => {
         choose(element);
         const frameTop = preview.getBoundingClientRect().top;
         scroller.scrollTop += frameTop + element.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-      }
-    });
+      });
+    }
     row.append(text, target);
-    return row;
-  }));
+    rows.push(row);
+  }
+  empty.hidden = rows.length > 0;
+  empty.textContent = notes.length ? "표시할 댓글이 없습니다." : "아직 댓글이 없습니다.";
+  list.replaceChildren(...rows);
 }
 
 const main = document.querySelector("main");
