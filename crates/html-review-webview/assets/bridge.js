@@ -106,6 +106,13 @@
         diagnostics: data.diagnostics == null ? null : data.diagnostics,
       };
       records = [record].concat(records);
+      // 드래그로 고른 텍스트에 단 첫 댓글이면, 저장보다 먼저 원본 HTML 에 같은 영역을 만들게 한다.
+      if (pendingRegion && !pendingRegion.committed && record.annotations.some(function (a) {
+        return a.anchorKey === pendingRegion.spec.key;
+      })) {
+        pendingRegion.committed = true;
+        post("wrap-text", pendingRegion.spec);
+      }
       persist();
       return Promise.resolve({ feedback: record, created: true });
     },
@@ -352,6 +359,9 @@
   document.addEventListener("contextmenu", function (e) {
     var el = elementAtPoint(e.clientX, e.clientY);
     contextTarget = el ? new WeakRef(el) : null;
+    // 네이티브 메뉴보다 먼저 도착한다: 텍스트 선택이 있으면 「선택한 텍스트에 댓글 달기」 를 붙인다.
+    textSelection = annotating ? null : currentTextSelection();
+    postText("context-selection", textSelection ? "true" : "false");
     showContextHighlight(el);
     // 페이지가 기본 메뉴를 막으면 네이티브 메뉴가 뜨지 않으므로 표시를 바로 거둔다.
     setTimeout(function () {
@@ -362,9 +372,14 @@
   function commentOnContextTarget() {
     var el = contextTarget && contextTarget.deref();
     contextTarget = null;
+    return commentOnElement(el);
+  }
+  /** 요소에 댓글 입력을 연다. 위젯 commentOn 의 약속(입력이 닫히면 끝남)을 `done` 에 넘긴다. */
+  function commentOnElement(el, done) {
+    done = done || function () {};
     if (!WIDGET || !el || !el.isConnected) return false;
     if (!annotating) {
-      WIDGET.commentOn(el);
+      Promise.resolve(WIDGET.commentOn(el)).then(done, done);
       return true;
     }
     // 주석 모드 중이면 Esc 처럼 끝내고 그 요소에 단다(위젯 commentOn 은 진행 중인 모드에서는 거절한다).
@@ -373,9 +388,89 @@
     WIDGET.cancelAnnotation();
     if (annotating) return false;
     setTimeout(function () {
-      if (!annotating && el.isConnected) WIDGET.commentOn(el);
+      if (!annotating && el.isConnected) Promise.resolve(WIDGET.commentOn(el)).then(done, done);
+      else done(false);
     }, 0);
     return true;
+  }
+
+  // --- 텍스트 일부에 댓글: 드래그로 고른 텍스트 → 우클릭 「선택한 텍스트에 댓글 달기」 ----------
+  // 고른 부분을 페이지에서 <span data-feedback-anchor="키"> 로 감싸 그 span 에 댓글을 연다. 댓글을
+  // 저장하면 원본 HTML 에도 같은 span 을 넣으라고 모듈에 보낸다(wrap-text). 저장 없이 닫으면 페이지의
+  // span 을 풀어 원래대로 둔다. 선택은 텍스트 노드 하나 안이어야 한다(요소 경계를 넘으면 메뉴 없음).
+  var textSelection = null;
+  var pendingRegion = null;
+  // 원본에서 텍스트 구간으로 보지 않는 요소(inline_wrap.rs 의 목록과 같다). 노드 순번을 셀 때 뺀다.
+  var SKIPPED_TEXT = "script,style,textarea,title,xmp,noscript,iframe,noembed,noframes,template";
+  var WIDGET_CHROME = "siteping-widget,#siteping-markers,#sp-tooltip,[data-siteping-ignore=\"true\"]";
+  function countedTextNode(node) {
+    var p = node.parentElement;
+    return !!p && !p.closest(SKIPPED_TEXT) && !p.closest(WIDGET_CHROME);
+  }
+  function currentTextSelection() {
+    var sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    var r = sel.getRangeAt(0);
+    var node = r.startContainer;
+    if (node !== r.endContainer || node.nodeType !== 3 || !countedTextNode(node)) return null;
+    if (node.parentElement.closest("select,option")) return null;
+    if (!node.data.slice(r.startOffset, r.endOffset).trim()) return null;
+    return { node: new WeakRef(node), data: node.data, start: r.startOffset, end: r.endOffset };
+  }
+  /** 문서 순서에서 값이 같은 텍스트 노드 가운데 몇 번째인지. */
+  function textOrdinal(node) {
+    var walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
+    var n = 0;
+    for (var t = walker.nextNode(); t; t = walker.nextNode()) {
+      if (t === node) return n;
+      if (t.data === node.data && countedTextNode(t)) n += 1;
+    }
+    return -1;
+  }
+  function newRegionKey() {
+    for (;;) {
+      var key = "hr-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
+      if (!document.querySelector('[data-feedback-anchor="' + key + '"]')) return key;
+    }
+  }
+  function unwrapRegion(span) {
+    var parent = span.parentNode;
+    if (!parent) return;
+    while (span.firstChild) parent.insertBefore(span.firstChild, span);
+    parent.removeChild(span);
+    parent.normalize();
+  }
+  function commentOnTextSelection() {
+    var t = textSelection;
+    textSelection = null;
+    var node = t && t.node.deref();
+    if (!WIDGET || !node || !node.isConnected || node.data !== t.data || pendingRegion) return false;
+    var ordinal = textOrdinal(node);
+    if (ordinal < 0) return false;
+    var key = newRegionKey();
+    var range = document.createRange();
+    range.setStart(node, t.start);
+    range.setEnd(node, t.end);
+    var span = document.createElement("span");
+    span.setAttribute("data-feedback-anchor", key);
+    range.surroundContents(span);
+    window.getSelection().removeAllRanges();
+    var region = {
+      span: span,
+      committed: false,
+      spec: { nodeText: t.data, ordinal: ordinal, start: t.start, end: t.end, key: key },
+    };
+    pendingRegion = region;
+    var opened = commentOnElement(span, function () {
+      if (pendingRegion !== region) return;
+      pendingRegion = null;
+      if (!region.committed) unwrapRegion(span);
+    });
+    if (!opened) {
+      pendingRegion = null;
+      unwrapRegion(span);
+    }
+    return opened;
   }
 
   function start() {
@@ -445,6 +540,7 @@
         if (el) widget.commentOn(el);
       },
       commentOnContextTarget: commentOnContextTarget,
+      commentOnTextSelection: commentOnTextSelection,
       clearContextHighlight: clearContextHighlight,
       setRecords: function (list) {
         records = (list || []).map(function (r) {

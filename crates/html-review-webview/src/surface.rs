@@ -88,6 +88,8 @@ fn ns(text: &str) -> Retained<NSString> {
 pub struct HandlerIvars {
     sender: CommandSender,
     dom: Rc<dyn Fn(DomTree)>,
+    /// 마지막 우클릭 자리에 텍스트 선택이 있었는지(웹뷰와 같이 본다).
+    text_selection: Rc<Cell<bool>>,
 }
 
 define_class!(
@@ -111,6 +113,7 @@ define_class!(
             match parse_page_event(&text.to_string()) {
                 Ok(PageEvent::Command(command)) => (self.ivars().sender)(command),
                 Ok(PageEvent::DomTree(tree)) => (self.ivars().dom)(tree),
+                Ok(PageEvent::ContextSelection(on)) => self.ivars().text_selection.set(on),
                 Err(e) => eprintln!("[html-review] {e}"),
             }
         }
@@ -122,8 +125,13 @@ impl MessageHandler {
         mtm: MainThreadMarker,
         sender: CommandSender,
         dom: Rc<dyn Fn(DomTree)>,
+        text_selection: Rc<Cell<bool>>,
     ) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(HandlerIvars { sender, dom });
+        let this = Self::alloc(mtm).set_ivars(HandlerIvars {
+            sender,
+            dom,
+            text_selection,
+        });
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -151,6 +159,13 @@ impl FlippedView {
 
 /// 페이지 우클릭 메뉴 위쪽에 넣는 항목 제목.
 const CONTEXT_COMMENT_TITLE: &str = "이 요소에 댓글 달기";
+/// 텍스트를 드래그해 고른 뒤 우클릭하면 맨 위에 넣는 항목 제목.
+const CONTEXT_TEXT_COMMENT_TITLE: &str = "선택한 텍스트에 댓글 달기";
+
+pub struct WebIvars {
+    /// 마지막 우클릭 자리에 텍스트 선택이 있었는지(메시지 처리기가 채운다).
+    text_selection: Rc<Cell<bool>>,
+}
 
 define_class!(
     // SAFETY: WKWebView 하위 클래스. 컨텍스트 메뉴가 열리기 직전에 항목 하나를 덧붙이고, 확대·축소
@@ -158,6 +173,7 @@ define_class!(
     #[unsafe(super(WKWebView, NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "HtmlReviewWebView"]
+    #[ivars = WebIvars]
     pub struct ReviewWebView;
 
     impl ReviewWebView {
@@ -178,6 +194,23 @@ define_class!(
             unsafe { item.setTarget(Some(self)) };
             menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), 0);
             menu.insertItem_atIndex(&item, 0);
+            if self.ivars().text_selection.get() {
+                let text_item = unsafe {
+                    NSMenuItem::initWithTitle_action_keyEquivalent(
+                        NSMenuItem::alloc(mtm),
+                        &ns(CONTEXT_TEXT_COMMENT_TITLE),
+                        Some(sel!(commentOnTextSelection:)),
+                        &ns(""),
+                    )
+                };
+                unsafe { text_item.setTarget(Some(self)) };
+                menu.insertItem_atIndex(&text_item, 0);
+            }
+        }
+
+        #[unsafe(method(commentOnTextSelection:))]
+        fn comment_on_text_selection(&self, _sender: &NSMenuItem) {
+            eval(self, &bridge_call("commentOnTextSelection", &serde_json::Value::Null));
         }
 
         /// 메뉴가 닫히면(항목을 골랐든 아니든) 우클릭 대상 강조를 거둔다.
@@ -236,9 +269,11 @@ impl ReviewWebView {
         mtm: MainThreadMarker,
         frame: NSRect,
         config: &WKWebViewConfiguration,
+        text_selection: Rc<Cell<bool>>,
     ) -> Retained<WKWebView> {
+        let this = Self::alloc(mtm).set_ivars(WebIvars { text_selection });
         let this: Retained<Self> =
-            unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame, configuration: config] };
+            unsafe { msg_send![super(this), initWithFrame: frame, configuration: config] };
         Retained::into_super(this)
     }
 }
@@ -981,7 +1016,8 @@ impl HtmlReviewSurface {
         // 웹뷰
         let config = unsafe { WKWebViewConfiguration::new(mtm) };
         let content = unsafe { config.userContentController() };
-        let web = ReviewWebView::create(mtm, frame, &config);
+        let text_selection = Rc::new(Cell::new(false));
+        let web = ReviewWebView::create(mtm, frame, &config, text_selection.clone());
         unsafe { web.setInspectable(true) };
         // 트랙패드 핀치·두 손가락 두 번 탭으로 화면 배율을 바꾼다(⌘0 으로 되돌림).
         unsafe { web.setAllowsMagnification(true) };
@@ -997,7 +1033,7 @@ impl HtmlReviewSurface {
                 }
             })
         };
-        let handler = MessageHandler::new(mtm, sender.clone(), dom_sink);
+        let handler = MessageHandler::new(mtm, sender.clone(), dom_sink, text_selection);
         unsafe {
             content.addScriptMessageHandler_name(
                 ProtocolObject::from_ref(&*handler),

@@ -2,6 +2,7 @@
 
 use crate::{
     folder::{self, FolderScan, Workspace},
+    inline_wrap::{self, WrapSpec},
     layout::PaneLayout,
     model::{
         AnchorState, AnchorStatus, Comment, CommentFile, DocumentMeta, MarkerStatus, FILE_FORMAT,
@@ -70,8 +71,11 @@ pub mod actions {
     /// 기본 너비로 되돌릴 때, 목록/트리 경계를 옮길 때 보낸다. 범위를 벗어난 값은 고쳐서 받고,
     /// `workspace.json` 에 작업 폴더와 함께 기록한다.
     pub const SET_LAYOUT: ActionId = ActionId("set-layout");
+    /// `Text`: `{"token", "nodeText", "ordinal", "start", "end", "key"}` — 페이지에서 드래그로 고른 텍스트를
+    /// 원본 HTML 에서 `<span data-feedback-anchor="key">` 로 감싼다(`inline_wrap::WrapSpec`). 파일을 쓴다.
+    pub const WRAP_TEXT: ActionId = ActionId("wrap-text");
 
-    pub const ALL: [ActionId; 18] = [
+    pub const ALL: [ActionId; 19] = [
         OPEN_FILE,
         CLOSE_FILE,
         SYNC_COMMENTS,
@@ -90,6 +94,7 @@ pub mod actions {
         SET_FOLDER,
         REFRESH_FOLDER,
         SET_LAYOUT,
+        WRAP_TEXT,
     ];
 }
 
@@ -239,6 +244,7 @@ impl ModuleFactory for HtmlReviewFactory {
                     PayloadKind::Empty,
                 ),
                 view_action(actions::SET_LAYOUT, "화면 배치 기록", PayloadKind::Text),
+                view_action(actions::WRAP_TEXT, "텍스트 영역 만들기", PayloadKind::Text),
             ],
             // 앱 메뉴 "파일 닫기". 사이드바 항목을 만들지 않는다(계약 "명령과 탐색").
             bindings: vec![Binding::Menu(Command {
@@ -296,6 +302,23 @@ enum Job {
         root: PathBuf,
         store: Arc<dyn CommentStore>,
     },
+    /// 원본 HTML 의 텍스트 일부를 인라인 태그로 감싸 다시 쓴다.
+    WrapText {
+        request: RequestId,
+        path: PathBuf,
+        spec: WrapSpec,
+    },
+    /// 댓글이 모두 사라진 영역의 span 을 원본에서 푼다.
+    UnwrapRegions {
+        request: RequestId,
+        path: PathBuf,
+        keys: Vec<String>,
+    },
+}
+
+/// `Job::WrapText` 의 결과: 바뀐 원본의 해시.
+struct Wrapped {
+    content_hash: String,
 }
 
 /// `Job::SaveWorkspace` 의 결과.
@@ -352,6 +375,49 @@ impl IoWorker {
     fn close(&mut self) {
         self.tx = None;
     }
+}
+
+/// 댓글들이 쓰는 영역 키(이 모듈이 텍스트 선택으로 만든 것만).
+fn region_keys(comments: &[Comment]) -> Vec<String> {
+    let mut keys: Vec<String> = comments
+        .iter()
+        .flat_map(|c| &c.annotations)
+        .filter_map(|a| a.anchor_key.clone())
+        .filter(|k| inline_wrap::is_region_key(k))
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// 원본을 읽어 `edit` 로 바꾸고, 같은 폴더의 임시 파일에 쓴 뒤 바꿔 넣는다(권한은 원본을 따른다).
+/// `edit` 가 `None` 이면 쓰지 않는다. 돌려주는 값은 지금 원본의 해시.
+fn rewrite_file(
+    path: &Path,
+    edit: impl FnOnce(&str) -> Result<Option<String>, String>,
+) -> Result<String, String> {
+    let source = std::fs::read_to_string(path).map_err(|e| {
+        format!(
+            "{} 읽기 실패(UTF-8 이 아니면 고칠 수 없음): {e}",
+            path.display()
+        )
+    })?;
+    let Some(wrapped) = edit(&source)? else {
+        return Ok(store::content_hash(source.as_bytes()));
+    };
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{} 파일 이름이 없음", path.display()))?;
+    let tmp = path.with_file_name(format!(".{}.html-review-tmp", name.to_string_lossy()));
+    std::fs::write(&tmp, &wrapped).map_err(|e| format!("{} 쓰기 실패: {e}", tmp.display()))?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{} 바꿔 쓰기 실패: {e}", path.display())
+    })?;
+    Ok(store::content_hash(wrapped.as_bytes()))
 }
 
 fn run_job(job: Job) -> Option<(RequestId, WorkOutcome)> {
@@ -426,6 +492,27 @@ fn run_job(job: Job) -> Option<(RequestId, WorkOutcome)> {
             request,
             folder::scan(&root, &*store).map(|s| WorkValue::Data(Box::new(s))),
         ),
+        Job::WrapText {
+            request,
+            path,
+            spec,
+        } => (
+            request,
+            rewrite_file(&path, |s| inline_wrap::wrap_text(s, &spec).map(Some))
+                .map(|content_hash| WorkValue::Data(Box::new(Wrapped { content_hash }))),
+        ),
+        Job::UnwrapRegions {
+            request,
+            path,
+            keys,
+        } => (
+            request,
+            rewrite_file(&path, |s| {
+                let (out, removed) = inline_wrap::unwrap_regions(s, &keys);
+                Ok((!removed.is_empty()).then_some(out))
+            })
+            .map(|content_hash| WorkValue::Data(Box::new(Wrapped { content_hash }))),
+        ),
     };
     Some(done)
 }
@@ -473,6 +560,8 @@ pub struct HtmlReviewModule {
     pending_workspace: Option<RequestId>,
     pending_workspace_save: Option<RequestId>,
     pending_scan: Option<RequestId>,
+    /// 진행 중인 텍스트 감싸기(문서 토큰과 함께). 문서를 바꾸면 결과를 버린다.
+    pending_source: Vec<(RequestId, u64)>,
     /// 화면 배치(사용자가 바꿨거나 기록에서 읽은 값).
     layout: Option<PaneLayout>,
     view: HtmlReviewViewState,
@@ -549,6 +638,7 @@ impl HtmlReviewModule {
             pending_workspace: None,
             pending_workspace_save: None,
             pending_scan: None,
+            pending_source: Vec::new(),
             layout: None,
             view: HtmlReviewViewState::default(),
         }
@@ -872,6 +962,25 @@ impl HtmlReviewModule {
         changed
     }
 
+    /// `before` 의 영역 키 가운데 지금 댓글이 하나도 쓰지 않는 것을 원본에서 푼다.
+    fn release_regions(&mut self, before: Vec<String>) -> Result<(), ModuleError> {
+        let d = self.document.as_ref().ok_or("열린 문서가 없음")?;
+        let now = region_keys(&d.comments);
+        let orphaned: Vec<String> = before.into_iter().filter(|k| !now.contains(k)).collect();
+        if orphaned.is_empty() {
+            return Ok(());
+        }
+        let (path, token) = (d.path.clone(), d.token);
+        let request = self.new_request();
+        self.worker()?.send(Job::UnwrapRegions {
+            request,
+            path,
+            keys: orphaned,
+        })?;
+        self.pending_source.push((request, token));
+        Ok(())
+    }
+
     fn merge_records(&mut self, records: Vec<Comment>) {
         let d = self.doc_mut();
         let previous = std::mem::take(&mut d.comments);
@@ -1005,7 +1114,9 @@ impl Module for HtmlReviewModule {
             }
         } else if *action == actions::SYNC_COMMENTS {
             let body: SyncBody = self.document_command(payload)?;
+            let before = region_keys(&self.doc_mut().comments);
             self.merge_records(body.records);
+            self.release_regions(before)?;
             self.persist().map(|_| true)
         } else if *action == actions::UPSERT_COMMENT {
             let body: UpsertBody = self.document_command(payload)?;
@@ -1023,6 +1134,7 @@ impl Module for HtmlReviewModule {
             self.persist().map(|_| true)
         } else if *action == actions::DELETE_COMMENT {
             let body: DeleteBody = self.document_command(payload)?;
+            let regions = region_keys(&self.doc_mut().comments);
             let d = self.doc_mut();
             let before = d.comments.len();
             d.comments.retain(|c| c.id != body.id);
@@ -1032,6 +1144,7 @@ impl Module for HtmlReviewModule {
             if self.selected.as_deref() == Some(body.id.as_str()) {
                 self.selected = None;
             }
+            self.release_regions(regions)?;
             // 사이드바에서 지웠으면 페이지 저장소에도 반영한다(페이지에서 지운 경우 다시 넣어도 같다).
             self.records_sync += 1;
             self.persist().map(|_| true)
@@ -1042,6 +1155,21 @@ impl Module for HtmlReviewModule {
             } else {
                 Ok(false)
             }
+        } else if *action == actions::WRAP_TEXT {
+            let spec: WrapSpec = self.document_command(payload)?;
+            if !inline_wrap::valid_key(&spec.key) {
+                return Err(format!("영역 키 `{}` 를 쓸 수 없음", spec.key));
+            }
+            let d = self.document.as_ref().expect("document_command 가 확인함");
+            let (path, token) = (d.path.clone(), d.token);
+            let request = self.new_request();
+            self.worker()?.send(Job::WrapText {
+                request,
+                path,
+                spec,
+            })?;
+            self.pending_source.push((request, token));
+            Ok(false)
         } else if *action == actions::SELECT_COMMENT {
             let id = Self::text(payload)?.trim();
             self.selected = (!id.is_empty()).then(|| id.to_string());
@@ -1167,6 +1295,37 @@ impl Module for HtmlReviewModule {
                 }
             }
             Ok(self.rebuild_view())
+        } else if let Some(i) = self
+            .pending_source
+            .iter()
+            .position(|(r, _)| *r == result.request)
+        {
+            let (_, token) = self.pending_source.remove(i);
+            let Some(d) = self.document.as_mut().filter(|d| d.token == token) else {
+                return Ok(vec![]); // 그사이 다른 문서를 열었다.
+            };
+            match result.outcome {
+                Ok(WorkValue::Data(data)) => match data.downcast::<Wrapped>() {
+                    Ok(w) => {
+                        d.content_hash = w.content_hash;
+                        // 저장된 댓글 파일의 문서 해시도 새 원본에 맞춘다.
+                        self.persist()?;
+                        Ok(vec![])
+                    }
+                    Err(_) => {
+                        self.error = Some("텍스트 영역 고치기 실패: 결과 타입이 맞지 않음".into());
+                        Ok(self.rebuild_view())
+                    }
+                },
+                Ok(_) => {
+                    self.error = Some("텍스트 영역 고치기 실패: 결과 종류가 맞지 않음".into());
+                    Ok(self.rebuild_view())
+                }
+                Err(e) => {
+                    self.error = Some(format!("텍스트 영역 고치기 실패: {e}"));
+                    Ok(self.rebuild_view())
+                }
+            }
         } else {
             // 대체됐거나 이미 소비한 요청: 상태를 바꾸지 않는다.
             Ok(vec![])
@@ -1191,6 +1350,7 @@ impl Module for HtmlReviewModule {
         self.pending_workspace = None;
         self.pending_workspace_save = None;
         self.pending_scan = None;
+        self.pending_source.clear();
         Ok(())
     }
 }

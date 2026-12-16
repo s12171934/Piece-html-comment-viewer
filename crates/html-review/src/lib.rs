@@ -4,6 +4,7 @@
 //! 이 크레이트는 `module-api` 계약만 쓰며 AppKit·WebKit 타입에 의존하지 않는다.
 
 pub mod folder;
+pub mod inline_wrap;
 pub mod layout;
 pub mod model;
 pub mod module;

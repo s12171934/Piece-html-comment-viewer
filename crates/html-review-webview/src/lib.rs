@@ -131,12 +131,18 @@ impl DomNode {
 pub enum PageEvent {
     Command(Command),
     DomTree(DomTree),
+    /// 우클릭 직후 보고: 그 자리에 댓글을 달 수 있는 텍스트 선택이 있는지. 네이티브 메뉴의
+    /// 「선택한 텍스트에 댓글 달기」 를 넣을지 정한다(메뉴보다 먼저 도착한다).
+    ContextSelection(bool),
 }
 
 /// 페이지 메시지를 해석한다. `dom-tree` 는 저장하지 않는 표시용 데이터라 모듈을 거치지 않는다.
 pub fn parse_page_event(body: &str) -> Result<PageEvent, String> {
     let msg: PageMessage =
         serde_json::from_str(body).map_err(|e| format!("페이지 메시지 형식 오류: {e}"))?;
+    if msg.action == "context-selection" {
+        return Ok(PageEvent::ContextSelection(msg.payload == "true"));
+    }
     if msg.action == "dom-tree" {
         return serde_json::from_str(&msg.payload)
             .map(PageEvent::DomTree)
@@ -159,7 +165,7 @@ struct PageMessage {
 /// 페이지가 보낸 메시지(`{"action", "payload"}` JSON 문자열)를 명령으로 바꾼다. 페이지가 보낼 수
 /// 있는 명령만 받는다(`open-file` 같은 명령은 거절).
 pub fn parse_page_message(body: &str) -> Result<Command, String> {
-    const FROM_PAGE: [ActionId; 7] = [
+    const FROM_PAGE: [ActionId; 8] = [
         actions::SYNC_COMMENTS,
         actions::UPSERT_COMMENT,
         actions::DELETE_COMMENT,
@@ -168,6 +174,8 @@ pub fn parse_page_message(body: &str) -> Result<Command, String> {
         actions::REPORT_ORDER,
         // 핀 클릭 → 목록 선택.
         actions::SELECT_COMMENT,
+        // 드래그로 고른 텍스트를 원본에서 감싼 새 영역.
+        actions::WRAP_TEXT,
     ];
     let msg: PageMessage =
         serde_json::from_str(body).map_err(|e| format!("페이지 메시지 형식 오류: {e}"))?;
@@ -248,13 +256,21 @@ mod tests {
                 assert_eq!(t.token, 3);
                 assert_eq!(t.nodes[0].label(), "<div#cards.grid> [card-A]");
             }
-            PageEvent::Command(_) => panic!("DOM 트리여야 함"),
+            _ => panic!("DOM 트리여야 함"),
         }
         let cmd = r#"{"action":"select-comment","payload":"fb-1"}"#;
         assert!(
             matches!(parse_page_event(cmd), Ok(PageEvent::Command(c)) if c.action == actions::SELECT_COMMENT)
         );
         assert!(parse_page_event(r#"{"action":"toggle-dom-tree","payload":""}"#).is_err());
+        assert!(matches!(
+            parse_page_event(r#"{"action":"context-selection","payload":"true"}"#),
+            Ok(PageEvent::ContextSelection(true))
+        ));
+        let wrap = r#"{"action":"wrap-text","payload":"{}"}"#;
+        assert!(
+            matches!(parse_page_event(wrap), Ok(PageEvent::Command(c)) if c.action == actions::WRAP_TEXT)
+        );
         assert_eq!(
             bridge_call("inspectNode", &serde_json::json!("n1")),
             "window.__htmlReview && window.__htmlReview.inspectNode(\"n1\");"
@@ -265,6 +281,7 @@ mod tests {
     fn bridge_exposes_context_menu_comment() {
         // 네이티브 우클릭 메뉴 항목이 부르는 함수와 그 대상을 기억하는 contextmenu 처리.
         assert!(BRIDGE_JS.contains("commentOnContextTarget: commentOnContextTarget"));
+        assert!(BRIDGE_JS.contains("commentOnTextSelection: commentOnTextSelection"));
         assert!(BRIDGE_JS.contains("addEventListener(\"contextmenu\""));
         assert_eq!(
             bridge_call("commentOnContextTarget", &serde_json::Value::Null),

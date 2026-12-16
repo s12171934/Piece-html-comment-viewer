@@ -994,3 +994,109 @@ fn layout_is_recorded_beside_the_folder_and_restored_next_activation() {
     assert_eq!(h2.state().layout, Some(got));
     assert!(h2.state().folder.is_some());
 }
+
+#[test]
+fn wrap_text_writes_the_inline_region_into_the_html_file() {
+    let mut h = Harness::new("wrap", &[]);
+    let a = h.root.join("a.html");
+    fs::write(
+        &a,
+        "<html><body>\n  <p>첫 문장. 고칠 부분이 여기 있다.</p>\n</body></html>",
+    )
+    .unwrap();
+    h.text(actions::OPEN_FILE, a.display().to_string()).unwrap();
+    h.pump(1);
+    let before = h.state().document.as_ref().unwrap().content_hash.clone();
+    let node = "첫 문장. 고칠 부분이 여기 있다.";
+    let start = "첫 문장. ".encode_utf16().count();
+    let end = start + "고칠 부분".encode_utf16().count();
+    let body = serde_json::json!({
+        "token": h.token(), "nodeText": node, "ordinal": 0, "start": start, "end": end, "key": "hr-k1",
+    });
+    // 파일을 쓰는 동안 화면은 바꾸지 않는다.
+    assert!(h
+        .text(actions::WRAP_TEXT, body.to_string())
+        .unwrap()
+        .is_empty());
+    h.pump(1); // 감싸기 → 이어서 댓글 파일 저장(문서 해시 갱신)
+    h.pump(1);
+    assert_eq!(
+        fs::read_to_string(&a).unwrap(),
+        "<html><body>\n  <p>첫 문장. <span data-feedback-anchor=\"hr-k1\">고칠 부분</span>이 여기 있다.</p>\n</body></html>"
+    );
+    assert!(h.state().error.is_none());
+    // 문서 해시는 다음 화면 갱신에 반영된다.
+    h.act(actions::SELECT_COMMENT, Payload::Text(String::new()))
+        .unwrap();
+    assert_ne!(h.state().document.as_ref().unwrap().content_hash, before);
+
+    // 원본에 없는 텍스트는 파일을 바꾸지 않고 오류로 보인다.
+    let missing = serde_json::json!({
+        "token": h.token(), "nodeText": "없는 문장", "ordinal": 0, "start": 0, "end": 2, "key": "hr-k2",
+    });
+    h.text(actions::WRAP_TEXT, missing.to_string()).unwrap();
+    h.pump(1);
+    assert!(h
+        .state()
+        .error
+        .as_deref()
+        .unwrap()
+        .starts_with("텍스트 영역 고치기 실패"));
+    assert!(!fs::read_to_string(&a).unwrap().contains("hr-k2"));
+    // 다른 문서의 토큰·잘못된 키는 받지 않는다.
+    let stale = serde_json::json!({
+        "token": h.token() + 1, "nodeText": node, "ordinal": 0, "start": 0, "end": 1, "key": "hr-k3",
+    });
+    assert!(h.text(actions::WRAP_TEXT, stale.to_string()).is_err());
+    let bad = serde_json::json!({
+        "token": h.token(), "nodeText": node, "ordinal": 0, "start": 0, "end": 1, "key": "a\"b",
+    });
+    assert!(h.text(actions::WRAP_TEXT, bad.to_string()).is_err());
+}
+
+#[test]
+fn removing_the_last_comment_on_a_text_region_unwraps_it_in_the_html_file() {
+    let mut h = Harness::new("unwrap", &[]);
+    let a = h.root.join("a.html");
+    let original = "<html><body><p>고칠 부분이 여기 있다.</p></body></html>";
+    fs::write(&a, original).unwrap();
+    h.text(actions::OPEN_FILE, a.display().to_string()).unwrap();
+    h.pump(1);
+    let body = serde_json::json!({
+        "token": h.token(), "nodeText": "고칠 부분이 여기 있다.", "ordinal": 0, "start": 0, "end": 5,
+        "key": "hr-k1",
+    });
+    h.text(actions::WRAP_TEXT, body.to_string()).unwrap();
+    h.pump(1);
+    h.pump(1);
+    assert!(fs::read_to_string(&a).unwrap().contains("hr-k1"));
+
+    // 같은 영역에 댓글 두 개: 하나를 지워도 영역은 남는다.
+    sync(&mut h, vec![record("c1", "hr-k1"), record("c2", "hr-k1")]).unwrap();
+    h.pump(1);
+    let token = h.token();
+    let delete = |id: &str| serde_json::json!({ "token": token, "id": id }).to_string();
+    h.text(actions::DELETE_COMMENT, delete("c1")).unwrap();
+    h.pump(1);
+    assert!(fs::read_to_string(&a).unwrap().contains("hr-k1"));
+    // 마지막 댓글을 지우면(사이드바) 원래 텍스트로 돌아간다. 저장과 풀기 결과가 함께 온다.
+    h.text(actions::DELETE_COMMENT, delete("c2")).unwrap();
+    h.pump(2);
+    h.pump(1);
+    assert_eq!(fs::read_to_string(&a).unwrap(), original);
+
+    // 페이지에서 지운 경우(sync 로 빠짐)도 같다.
+    let body = serde_json::json!({
+        "token": h.token(), "nodeText": "고칠 부분이 여기 있다.", "ordinal": 0, "start": 0, "end": 2,
+        "key": "hr-k2",
+    });
+    h.text(actions::WRAP_TEXT, body.to_string()).unwrap();
+    h.pump(1);
+    h.pump(1);
+    sync(&mut h, vec![record("c3", "hr-k2"), record("c4", "card-A")]).unwrap();
+    h.pump(1);
+    sync(&mut h, vec![record("c4", "card-A")]).unwrap();
+    h.pump(2);
+    h.pump(1);
+    assert_eq!(fs::read_to_string(&a).unwrap(), original);
+}
