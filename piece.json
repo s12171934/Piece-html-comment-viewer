@@ -10,6 +10,11 @@
   "runtimeBuild": {
     "manifestPath": "crates/peace-piece-runtime/Cargo.toml"
   },
+  "ios": {
+    "web": {
+      "entryPoint": "web/index.html"
+    }
+  },
   "presentation": {
     "sidebar": {
       "icon": "doc.text.magnifyingglass",

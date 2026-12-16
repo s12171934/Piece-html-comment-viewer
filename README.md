@@ -4,6 +4,10 @@
 다시 열면 같은 요소에 댓글이 복원되고, 대상 요소가 DOM 에서 사라지면(동적 렌더링 포함) 핀을 숨기고 댓글 목록에
 **대상 요소 없음** 으로 표시한다. 모듈은 [mac-module-shell](../mac-module-shell/docs/module-contract.md) 의 모듈 계약을 따른다.
 
+## iPhone 웹 피스
+
+Peace Piece 보드의 **둘러보기**에 이 저장소의 GitHub 주소를 등록해 설치할 수 있습니다. `piece.json`의 `ios.web.entryPoint`는 `web/index.html`을 가리킵니다. HTML 파일을 열고 미리보기에서 요소를 탭하면 댓글을 달 수 있습니다. 댓글은 해당 보드의 웹 저장소에 저장됩니다. 미리보기는 HTML 본문과 인라인 스타일을 표시하며 문서의 스크립트와 외부 리소스 실행을 차단합니다.
+
 ## 구성
 
 | 크레이트 | 역할 | AppKit |

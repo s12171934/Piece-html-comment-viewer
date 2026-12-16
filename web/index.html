@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; frame-src 'self' about:; base-uri 'none'; form-action 'none'">
+  <title>HTML 리뷰</title>
+  <link rel="stylesheet" href="review.css">
+  <script src="review.js" defer></script>
+</head>
+<body>
+  <main>
+    <section class="preview" aria-labelledby="preview-title">
+      <h1 id="preview-title">HTML 문서</h1>
+      <label class="pick">
+        <span>HTML 파일 선택</span>
+        <input id="file" type="file" accept="text/html,.html,.htm">
+      </label>
+      <p id="document-name" role="status">검토할 HTML 파일을 선택하세요.</p>
+      <div id="preview-scroll" class="preview-scroll" tabindex="0" aria-label="HTML 미리보기" hidden>
+        <iframe id="preview" title="HTML 미리보기" sandbox="allow-same-origin" tabindex="-1"></iframe>
+      </div>
+    </section>
+    <section class="comments" aria-labelledby="comments-title">
+      <h2 id="comments-title">댓글</h2>
+      <form id="comment-form">
+        <p id="selection" role="status">미리보기에서 댓글을 달 요소를 선택하세요.</p>
+        <label for="comment">댓글 내용</label>
+        <textarea id="comment" rows="3" maxlength="2000" required disabled></textarea>
+        <button id="add-comment" type="submit" disabled>댓글 추가</button>
+        <p id="comment-status" role="status"></p>
+      </form>
+      <p id="no-comments">아직 댓글이 없습니다.</p>
+      <ol id="comment-list"></ol>
+    </section>
+  </main>
+</body>
+</html>
