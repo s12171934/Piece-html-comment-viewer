@@ -261,6 +261,17 @@ mod tests {
     }
 
     #[test]
+    fn bridge_exposes_context_menu_comment() {
+        // 네이티브 우클릭 메뉴 항목이 부르는 함수와 그 대상을 기억하는 contextmenu 처리.
+        assert!(BRIDGE_JS.contains("commentOnContextTarget: commentOnContextTarget"));
+        assert!(BRIDGE_JS.contains("addEventListener(\"contextmenu\""));
+        assert_eq!(
+            bridge_call("commentOnContextTarget", &serde_json::Value::Null),
+            "window.__htmlReview && window.__htmlReview.commentOnContextTarget(null);"
+        );
+    }
+
+    #[test]
     fn assets_are_bundled() {
         assert!(SITEPING_WIDGET_JS.starts_with("var SitePing="));
         assert!(

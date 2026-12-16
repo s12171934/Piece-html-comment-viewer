@@ -189,7 +189,9 @@
     return el;
   }
   function select(id) {
-    var el = locate(find(id));
+    // 위젯이 핀을 붙인 요소를 먼저 쓴다. 기록된 anchorKey 는 가장 가까운 키 조상의 것이라,
+    // 그것부터 찾으면 카드 안 문단에 단 댓글이 카드 전체로 스크롤·강조된다.
+    var el = (WIDGET && WIDGET.anchorElement(id)) || locate(find(id));
     if (!el) return false;
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     var previous = el.style.outline;
@@ -306,6 +308,59 @@
     if (domTreeOn) scheduleTree(0);
   }
 
+  // --- 페이지 우클릭 → 네이티브 메뉴 「이 요소에 댓글 달기」 ---------------
+  // contextmenu 는 네이티브 메뉴가 열리기 전에 온다. 그때 가장 안쪽 요소를 기억해 두고, 메뉴 항목을
+  // 고르면 네이티브가 commentOnContextTarget 을 부른다. 기본 메뉴는 막지 않는다.
+  var contextTarget = null;
+  /** 위젯의 클릭 선택과 같은 규칙: SVG 안쪽은 <svg> 를 담은 요소, 위젯 요소·body·html 은 대상 아님. */
+  function pickTarget(node) {
+    var el = node && node.nodeType === 1 ? node : node && node.parentElement;
+    if (el instanceof SVGElement) el = (el.ownerSVGElement || el).parentElement;
+    if (!(el instanceof HTMLElement) || el === document.body || el === document.documentElement) return null;
+    if (el.closest("siteping-widget,#siteping-markers,#sp-tooltip,[data-siteping-ignore=\"true\"]")) return null;
+    return el;
+  }
+  /** 점 아래 가장 안쪽 페이지 요소. 주석 모드의 오버레이 같은 위젯 요소는 건너뛰고 그 아래를 본다. */
+  function elementAtPoint(x, y) {
+    var stack = document.elementsFromPoint(x, y);
+    for (var i = 0; i < stack.length; i++) {
+      var el = stack[i];
+      // 열린 섀도 루트 안쪽까지 내려간다(위젯의 클릭 선택과 같다).
+      while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === "function") {
+        var inner = el.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === el || inner.getRootNode() !== el.shadowRoot) break;
+        el = inner;
+      }
+      var picked = pickTarget(el);
+      if (picked) return picked;
+      if (el === document.body || el === document.documentElement) return null;
+    }
+    return null;
+  }
+  document.addEventListener("contextmenu", function (e) {
+    var el = elementAtPoint(e.clientX, e.clientY);
+    contextTarget = el ? new WeakRef(el) : null;
+  }, true);
+  var annotating = false;
+  function commentOnContextTarget() {
+    var el = contextTarget && contextTarget.deref();
+    contextTarget = null;
+    if (!WIDGET || !el || !el.isConnected) return false;
+    if (!annotating) {
+      WIDGET.commentOn(el);
+      return true;
+    }
+    // 주석 모드 중이면 Esc 처럼 끝내고 그 요소에 단다(위젯 commentOn 은 진행 중인 모드에서는 거절한다).
+    // 보내는 중이라 끝나지 않으면 아무것도 하지 않는다. 끝낸 세션의 남은 처리(마이크로태스크)가
+    // 새 세션을 닫지 않도록 다음 차례에 연다.
+    WIDGET.cancelAnnotation();
+    if (annotating) return false;
+    setTimeout(function () {
+      if (!annotating && el.isConnected) WIDGET.commentOn(el);
+    }, 0);
+    return true;
+  }
+
   function start() {
     if (!window.SitePing || typeof window.SitePing.initSiteping !== "function") {
       console.error("[html-review] SitePing 위젯이 없습니다");
@@ -344,9 +399,11 @@
     // 주석 모드의 시작·끝(사이드바 버튼, Esc, 입력 팝업 저장·취소 어느 경로든)을 보고해
     // 사이드바 버튼 상태를 맞춘다.
     widget.on("annotation:start", function () {
+      annotating = true;
       post("report-annotation", { active: true });
     });
     widget.on("annotation:end", function () {
+      annotating = false;
       post("report-annotation", { active: false });
     });
     if (INIT.markersVisible === false) widget.setMarkersVisible(false);
@@ -370,6 +427,7 @@
         var el = nodeById(id);
         if (el) widget.commentOn(el);
       },
+      commentOnContextTarget: commentOnContextTarget,
       setRecords: function (list) {
         records = (list || []).map(function (r) {
           r = revive(r);

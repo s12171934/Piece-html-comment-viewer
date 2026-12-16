@@ -144,6 +144,57 @@ impl FlippedView {
     }
 }
 
+/// 페이지 우클릭 메뉴 위쪽에 넣는 항목 제목.
+const CONTEXT_COMMENT_TITLE: &str = "이 요소에 댓글 달기";
+
+define_class!(
+    // SAFETY: WKWebView 하위 클래스. 컨텍스트 메뉴가 열리기 직전에 항목 하나를 덧붙이는 것 외에
+    // 바꾸는 것이 없고, 원래 처리는 super 로 먼저 넘긴다.
+    #[unsafe(super(WKWebView, NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "HtmlReviewWebView"]
+    pub struct ReviewWebView;
+
+    impl ReviewWebView {
+        /// WebKit 기본 메뉴(검사 등)는 그대로 두고 위쪽에 **이 요소에 댓글 달기** 를 넣는다.
+        /// 대상은 브리지가 페이지의 `contextmenu` 이벤트에서 기억한 가장 안쪽 요소다.
+        #[unsafe(method(willOpenMenu:withEvent:))]
+        fn will_open_menu(&self, menu: &NSMenu, event: &NSEvent) {
+            let _: () = unsafe { msg_send![super(self), willOpenMenu: menu, withEvent: event] };
+            let mtm = self.mtm();
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &ns(CONTEXT_COMMENT_TITLE),
+                    Some(sel!(commentOnContextTarget:)),
+                    &ns(""),
+                )
+            };
+            unsafe { item.setTarget(Some(self)) };
+            menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), 0);
+            menu.insertItem_atIndex(&item, 0);
+        }
+
+        #[unsafe(method(commentOnContextTarget:))]
+        fn comment_on_context_target(&self, _sender: &NSMenuItem) {
+            eval(self, &bridge_call("commentOnContextTarget", &serde_json::Value::Null));
+        }
+    }
+);
+
+impl ReviewWebView {
+    /// 하위 클래스로 만든 웹뷰를 `WKWebView` 로 돌려준다(나머지 코드는 하위 클래스를 몰라도 된다).
+    fn create(
+        mtm: MainThreadMarker,
+        frame: NSRect,
+        config: &WKWebViewConfiguration,
+    ) -> Retained<WKWebView> {
+        let this: Retained<Self> =
+            unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame, configuration: config] };
+        Retained::into_super(this)
+    }
+}
+
 pub struct HoverIvars {
     enter: Callback,
     exit: Callback,
@@ -882,9 +933,7 @@ impl HtmlReviewSurface {
         // 웹뷰
         let config = unsafe { WKWebViewConfiguration::new(mtm) };
         let content = unsafe { config.userContentController() };
-        let web = unsafe {
-            WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config)
-        };
+        let web = ReviewWebView::create(mtm, frame, &config);
         unsafe { web.setInspectable(true) };
         web.setAccessibilityLabel(Some(&ns("HTML 문서")));
         let left_fit = Fit::new(PaneLayout::LEFT_DEFAULT);

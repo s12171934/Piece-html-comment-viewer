@@ -1,0 +1,85 @@
+From 4f1fdaac5ae7f71a2a80d96b08322b916d578737 Mon Sep 17 00:00:00 2001
+From: dante <dante@local>
+Date: Wed, 16 Dec 2026 10:36:03 +0900
+Subject: [PATCH] feat(widget): anchor a drawn area to the innermost element,
+ not a keyed ancestor
+
+---
+ packages/widget/__tests__/dom/anchor.test.ts |  6 ++---
+ packages/widget/src/dom/anchor.ts            | 26 ++++++--------------
+ 2 files changed, 11 insertions(+), 21 deletions(-)
+
+diff --git a/packages/widget/__tests__/dom/anchor.test.ts b/packages/widget/__tests__/dom/anchor.test.ts
+index 6e0054c..628b955 100644
+--- a/packages/widget/__tests__/dom/anchor.test.ts
++++ b/packages/widget/__tests__/dom/anchor.test.ts
+@@ -375,16 +375,16 @@ describe("findAnchorElement — open shadow roots (#177)", () => {
+     expect(findAnchorElement(rect)).toBe(host);
+   });
+ 
+-  it("finds a semantic anchor on the host from inside its shadow root", () => {
++  it("prefers the innermost element over a semantic anchor on the host", () => {
+     const { host, shadow, inner } = openComponent();
+     host.setAttribute("data-feedback-anchor", "pricing");
+-    // The inner <p> also contains the rect — pass 1 must still prefer the key.
++    // The inner <p> contains the rect — the leaf wins over the keyed host.
+     stubBounds(inner, makeDOMRect(0, 0, 400, 400));
+     stubBounds(host, makeDOMRect(0, 0, 800, 800));
+     stubElementFromPoint(document, () => host);
+     stubElementFromPoint(shadow, () => inner);
+ 
+-    expect(findAnchorElement(rect)).toBe(host);
++    expect(findAnchorElement(rect)).toBe(inner);
+   });
+ 
+   it("stops at the host when the shadow root hit-tests back to it (slotted content)", () => {
+diff --git a/packages/widget/src/dom/anchor.ts b/packages/widget/src/dom/anchor.ts
+index 17de6ec..606f430 100644
+--- a/packages/widget/src/dom/anchor.ts
++++ b/packages/widget/src/dom/anchor.ts
+@@ -118,34 +118,24 @@ function containsRect(el: Element, rect: DOMRect): boolean {
+ }
+ 
+ /**
+- * Find the best DOM element to use as the rect's anchor.
++ * Find the best DOM element to use as the rect's anchor: the innermost one.
+  *
+  * Priority:
+- * 1. Closest ancestor with `data-feedback-anchor` whose bounds contain the rect —
+- *    semantic anchors are typically narrow section roots, so anchoring against
+- *    them keeps the percentage-based rect stable across viewport changes
+- *    instead of stretching to the width of `<main>` or `<body>`.
+- * 2. Smallest ancestor that contains the rect (legacy behavior).
+- * 3. `document.body` fallback — it may not contain the rect (a short body, its
++ * 1. Smallest ancestor of the element under the rect's center that contains
++ *    the rect — the leaf the reviewer pointed at, never a wider ancestor just
++ *    because it carries `data-feedback-anchor` (that key is still recorded on
++ *    the anchor by `generateAnchor`, so restoring is unchanged).
++ * 2. `document.body` fallback — it may not contain the rect (a short body, its
+  *    default margin); the HTTP client clips the rect for the server schema.
+  *
+- * Both ancestor walks climb out of open shadow roots through their hosts.
++ * The walk climbs out of open shadow roots through their hosts.
+  */
+ export function findAnchorElement(rect: DOMRect, root: Element = document.documentElement): Element {
+   const elementAtCenter = deepElementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+   if (!elementAtCenter || elementAtCenter === root) return document.body;
+ 
+-  // Pass 1 — semantic anchor (host-controlled, most stable)
++  // Smallest ancestor that contains the rect.
+   let current: Element | null = elementAtCenter;
+-  while (current && current !== document.body) {
+-    if (current.hasAttribute(ANCHOR_KEY_ATTR) && containsRect(current, rect)) {
+-      return current;
+-    }
+-    current = parentElementCrossShadow(current);
+-  }
+-
+-  // Pass 2 — original behavior: smallest ancestor that contains the rect
+-  current = elementAtCenter;
+   while (current && current !== document.body) {
+     if (containsRect(current, rect)) return current;
+     current = parentElementCrossShadow(current);
+-- 
+2.54.0 (Apple Git-157)
+

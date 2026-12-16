@@ -15,9 +15,15 @@
     엔드포인트 HTTP 클라이언트와 재시도 큐(이 빌드는 `store` 만 받는다), 진단 수집(콘솔·네트워크),
     단축키, FAB·방사형 메뉴, 한국어·영어 외 로케일(de·es·fr·it·ja·pt·ru)과 쓰지 않는 번역 키.
     `enableScreenshot`·`captureDiagnostics`·`panelActions` 는 경고만 남기고 무시한다.
-- 빌드: 포크 루트에서 `bun install && bun run build` → `packages/widget/dist/index.global.js`
-  (`@siteping/widget` 0.12.7, 전역 `SitePing`). 마지막 줄의 `//# sourceMappingURL=` 만 지우고 복사했다.
-- 복사본 SHA-256: `3699c097622feb08b9ec80acc43c60d97f6fed0e78b6067977165d10add8e6da`
+  - 로컬 패치(아직 포크에 올리지 않음): 위 커밋에 `third_party/siteping/` 의 패치를 순서대로 적용해 빌드했다.
+    - `0001-feat-widget-anchor-a-drawn-area-to-the-innermost-ele.patch`: 드래그로 그린 영역의 앵커를
+      `data-feedback-anchor` 조상보다 먼저, 영역을 담는 가장 안쪽 요소로 잡는다(`findAnchorElement`, 리프 우선).
+      키는 그대로 앵커에 기록된다. 위젯 테스트(`vitest run packages/widget`) 1200개 통과.
+    포크에 올리면 그 커밋으로 위 "빌드한 커밋"을 바꾸고 이 항목과 패치 파일을 지운다.
+- 빌드: 포크 루트에서 `git am <패치들>` 뒤 `bun install && bun run build` → `packages/widget/dist/index.global.js`
+  (`@siteping/widget` 0.12.7, 전역 `SitePing`, bun 1.3.11). 마지막 줄의 `//# sourceMappingURL=` 만 지우고 복사했다.
+  패치 없이 빌드하면 이전 복사본(`3699c097…e6da`)과 같은 해시가 나온다.
+- 복사본 SHA-256: `0521cfd19898a5e86c022e240dc82f7a7572fd2e8e7fc90bde5f71f1439e544e`
 
 ```text
 MIT License
