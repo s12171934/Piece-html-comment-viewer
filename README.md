@@ -13,15 +13,23 @@
 | `crates/html-review` | 기능 라이브러리. `HtmlReviewFactory`/`HtmlReviewModule`, 댓글 모델(SitePing 레코드 형식), `CommentStore`(sidecar·앱 데이터), 뷰 상태 `HtmlReviewViewState`. | 없음 |
 | `crates/html-review-webview` | 뷰 어댑터. WKWebView + 위젯 IIFE·브리지 JS 주입 + `WKScriptMessageHandler` + 3단 배치(파일·웹뷰·댓글, 너비 조절·접기). | macOS |
 | `crates/html-review-harness` | 셸이 없을 때 계약대로 모듈을 띄우는 최소 호스트(바이너리). | macOS |
-| `crates/peace-piece-runtime` | 보드의 피스 실행 인터페이스(C ABI `cdylib`). 보드가 설치·업데이트 때 소스에서 빌드한다. | macOS |
+| `crates/peace-piece-runtime` | 보드의 피스 실행 인터페이스(C ABI `cdylib`). 태그 릴리스로 배포하고, 보드가 받지 못하면 소스에서 빌드한다. | macOS |
 
 저장소 루트의 `piece.json` 은 현재 보드(Swift 프로토타입)의 [피스 저장소 선언](../mac-module-shell/docs/module-contract.md#피스-저장소-선언)이다.
 `id` 는 `ModuleId` 와, `title` 은 `ModuleDescriptor.title` 과 같아야 한다(테스트가 확인).
 `version` 은 피스 버전(`0.0.0` 형식)이다. 보드는 원격 기본 브랜치의 버전이 설치 버전보다 높을 때만 업데이트하므로,
-배포할 변경마다 올린다. `runtimeBuild.manifestPath` 는 실행 파일 크레이트 `crates/peace-piece-runtime/Cargo.toml` 을 가리킨다.
-보드는 검증한 커밋의 소스를 풀어 `cargo check`·`cargo build --locked --release --lib --target aarch64-apple-darwin` 으로
-빌드하고 로컬 서명한다. 그래서 `Cargo.lock` 을 함께 커밋해야 하고, 실행 파일은 저장소에 두지 않는다
-(자세한 내용은 `crates/peace-piece-runtime/README.md`).
+배포할 변경마다 올린다. 실행 파일은 두 선언을 함께 둔다([실행 파일 배포](../mac-module-shell/docs/module-contract.md#실행-파일-배포)).
+
+- `runtimeRelease.asset`(`piece-runtime.dylib`): 보드가 먼저 `v<version>` 태그 GitHub 릴리스에서 이 자산을 받는다.
+  설치하는 Mac 에 Rust 가 없어도 된다. 릴리스는 `.github/workflows/piece-release.yml`(셸 `templates/piece-release.yml`
+  복사본)이 만든다: `piece.json` 의 `version` 과 같은 태그(`v0.0.7`)를 push 하면 macOS 러너에서
+  `cargo build --locked --lib --release --target aarch64-apple-darwin` 으로 빌드해 필수 함수를 검사하고 올린다.
+  보드는 기본 브랜치의 버전으로 릴리스를 찾으므로, **버전을 올린 커밋을 main 에 push 한 뒤 같은 태그를 push** 한다.
+  태그 릴리스가 올라가기 전에 업데이트하면 보드는 소스 빌드로 대신한다.
+- `runtimeBuild.manifestPath`(`crates/peace-piece-runtime/Cargo.toml`): 릴리스를 받지 못했을 때의 우회로. 보드가 검증한
+  커밋의 소스를 풀어 같은 명령으로 빌드하고 로컬 서명한다. 이때만 Rust·Cargo 가 필요하다.
+
+그래서 `Cargo.lock` 을 함께 커밋해야 하고, 실행 파일은 저장소에 두지 않는다(자세한 내용은 `crates/peace-piece-runtime/README.md`).
 
 ### 사이드바와 피스 설정(`presentation`)
 
@@ -65,7 +73,7 @@
   두 번 클릭, 접기 버튼. 창·호스트 크기 변경으로 생긴 너비는 기록하지 않는다.
 - **좁은 폭**: 호스트가 주는 폭이 세 칸 최소(180 + 360 + 280)보다 좁으면 사이드바를 최소 너비까지 비례로 줄이고, 그래도
   모자라면 파일 → 댓글 순으로 잠시 접는다(기록하지 않음, 폭이 생기면 기록된 너비로 돌아온다). 잠시 접힌 쪽을 접기 버튼으로
-  펴면 그 폭에서는 다시 접지 않는다. 표면의 필수 최소 크기(`fittingSize`)는 360 × 400 pt 다(보드 계약 상한 764 × 592).
+  펴면 그 폭에서는 다시 접지 않는다. 표면의 필수 최소 크기(`fittingSize`)는 360 × 400 pt 다(보드 계약 상한 764 × 572).
 
 - **작업 폴더(좌측)**: **폴더 선택…** 으로 고른 폴더 안의 `.html`/`.htm` 을 하위 폴더까지 상대 경로 순으로 보인다(숨김 항목·
   `node_modules`·링크 폴더 제외, 깊이 12·파일 2000개 상한). 항목을 누르면 가운데에서 연다(`open-file`). 파일별 댓글 수와

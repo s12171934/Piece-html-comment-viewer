@@ -1,7 +1,7 @@
 //! 보드(mac-module-shell 프로토타입)가 읽는 `piece.json` 형식과 검증.
 //!
 //! 정본: mac-module-shell `docs/module-contract.md` "피스 저장소 선언"·"사이드바와 피스 설정",
-//! `prototype/Sources/PieceInstaller.swift`(`PieceManifest.isValid`),
+//! `prototype/Sources/PieceInstaller.swift`(`PieceManifest.isValid`), `PieceRelease.swift`(`PieceReleaseDownload.isValid`),
 //! `PiecePresentation.swift`(`PieceToggle.isValid`, `PiecePresentation.isValid`),
 //! `PieceVersion.swift`. 규칙을 그대로 옮겼다.
 //!
@@ -25,10 +25,32 @@ pub struct PieceManifest {
     /// 세 숫자(`1.2.3`). 없으면 보드는 `0.0.0` 으로 본다.
     #[serde(default)]
     pub version: Option<String>,
+    /// 모듈이 GitHub 릴리스로 배포한 실행 파일. 보드는 `v<version>` 태그 릴리스에서 받는다.
+    #[serde(default)]
+    pub runtime_release: Option<RuntimeRelease>,
     #[serde(default)]
     pub runtime_build: Option<RuntimeBuild>,
     #[serde(default)]
     pub presentation: Option<PiecePresentation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeRelease {
+    /// 릴리스 자산 이름(`PieceReleaseDownload.isValid`: 영숫자로 시작, `.dylib` 로 끝남).
+    pub asset: String,
+}
+
+impl RuntimeRelease {
+    pub fn is_valid(&self) -> bool {
+        let Some(stem) = self.asset.strip_suffix(".dylib") else {
+            return false;
+        };
+        let mut chars = stem.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && stem.len() <= 128
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -211,6 +233,14 @@ impl PieceManifest {
                 errors.push(format!("version 형식 오류 `{v}`(예: 1.2.3)"));
             }
         }
+        if let Some(r) = &self.runtime_release {
+            if !r.is_valid() {
+                errors.push(format!("runtimeRelease.asset 오류 `{}`", r.asset));
+            }
+            if self.version.is_none() {
+                errors.push("runtimeRelease 는 version 이 필요함(릴리스 태그 v<version>)".into());
+            }
+        }
         if let Some(b) = &self.runtime_build {
             if !is_relative_file(&b.manifest_path)
                 || b.manifest_path.rsplit('/').next() != Some("Cargo.toml")
@@ -231,6 +261,11 @@ impl PieceManifest {
         } else {
             Err(errors)
         }
+    }
+
+    /// 보드가 설치에 쓸 실행 파일 선언이 있는지(릴리스·소스 빌드 중 하나 이상). 없으면 설치를 거절한다.
+    pub fn declares_runtime(&self) -> bool {
+        self.runtime_release.is_some() || self.runtime_build.is_some()
     }
 
     pub fn presentation(&self) -> PiecePresentation {
@@ -298,11 +333,23 @@ mod tests {
     #[test]
     fn manifest_rules() {
         assert!(PieceManifest::parse(&manifest(r#", "version": "0.0.3""#)).is_ok());
+        let release = PieceManifest::parse(&manifest(
+            r#", "version": "0.0.3", "runtimeRelease": {"asset": "piece-runtime.dylib"}"#,
+        ))
+        .unwrap();
+        assert!(release.declares_runtime());
+        assert!(!PieceManifest::parse(&manifest(""))
+            .unwrap()
+            .declares_runtime());
         for bad in [
             r#", "version": "01.0.0""#,
             r#", "version": "1.0""#,
             r#", "runtimeBuild": {"manifestPath": "../x/Cargo.toml"}"#,
             r#", "runtimeBuild": {"manifestPath": "crates/x/Cargo.lock"}"#,
+            r#", "version": "0.0.1", "runtimeRelease": {"asset": "piece.so"}"#,
+            r#", "version": "0.0.1", "runtimeRelease": {"asset": "-x.dylib"}"#,
+            r#", "version": "0.0.1", "runtimeRelease": {"asset": "a/b.dylib"}"#,
+            r#", "runtimeRelease": {"asset": "piece-runtime.dylib"}"#,
             r#", "presentation": {"settings": [{"key": "a/b", "title": "t", "defaultValue": true}]}"#,
         ] {
             assert!(PieceManifest::parse(&manifest(bad)).is_err(), "{bad}");

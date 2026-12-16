@@ -4,7 +4,9 @@
 
 - 보드는 설치한 **커밋마다** `runtime/<commit>/piece-runtime.dylib` 을 찾는다.
 - 저장소 루트의 `piece.json` 이 `runtimeBuild: { "manifestPath": "crates/peace-piece-runtime/Cargo.toml" }` 로 이 크레이트를 가리킨다.
-- 보드는 설치·업데이트 때 검증한 커밋의 소스를 임시 폴더에 풀고 아래 순서로 실행 파일을 만든다.
+- 보드는 먼저 `runtimeRelease.asset`(`piece-runtime.dylib`)을 `v<version>` 태그 GitHub 릴리스에서 받는다. 릴리스는
+  `.github/workflows/piece-release.yml` 이 태그 push 때 아래와 같은 명령으로 빌드해 올린다(크기·SHA-256 확인, 로컬 서명, 심볼 검사).
+- 릴리스를 받지 못하면 검증한 커밋의 소스를 임시 폴더에 풀고 아래 순서로 실행 파일을 만든다.
   1. `cargo metadata --locked` 로 이 `Cargo.toml` 이 `cdylib` 을 선언했는지 확인
   2. `cargo check` → `cargo build --locked --release --lib --target aarch64-apple-darwin`
   3. 나온 dylib 을 `piece-runtime.dylib` 로 복사해 임시 서명(`codesign -s -`)

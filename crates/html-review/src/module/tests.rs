@@ -712,7 +712,13 @@ fn piece_manifest_matches_module_declaration() {
         "main 에 머지할 때마다 패치 자리를 올린다"
     );
     assert!(fs::metadata(repo.join(&m.entry_point)).unwrap().is_file());
-    // 보드는 runtimeBuild.manifestPath 의 Cargo.toml 을 빌드해 cdylib 을 장착한다.
+    // 보드는 v<version> 태그 릴리스의 runtimeRelease.asset 을 받아 장착하고, 받지 못하면
+    // runtimeBuild.manifestPath 의 Cargo.toml 을 빌드한다(계약 "실행 파일 배포"). 둘 다 유지한다.
+    let release = m.runtime_release.as_ref().expect("runtimeRelease");
+    assert!(release.is_valid());
+    let workflow = fs::read_to_string(repo.join(".github/workflows/piece-release.yml"))
+        .expect("릴리스 워크플로(.github/workflows/piece-release.yml)");
+    assert!(workflow.contains("runtimeRelease.asset") && workflow.contains("tags: [\"v*\"]"));
     let build = m.runtime_build.as_ref().expect("runtimeBuild");
     let cargo = fs::read_to_string(repo.join(&build.manifest_path)).unwrap();
     assert!(cargo.contains("crate-type = [\"cdylib\"]"));

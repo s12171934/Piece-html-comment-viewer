@@ -418,7 +418,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     window.setAutorecalculatesKeyViewLoop(true);
     *picker_window.borrow_mut() = Some(window.clone());
     window.setTitle(&NSString::from_str("HTML 리뷰 하네스"));
-    // 보드는 피스 뷰의 fittingSize(필수 제약)를 표면 최소 크기로 쓴다. 계약 상한은 764 × 592 pt.
+    // 보드는 피스 뷰의 fittingSize(필수 제약)를 표면 최소 크기로 쓴다. 계약 상한은 764 × 572 pt.
     let fitting = view.ns_view().fittingSize();
     eprintln!(
         "[harness] 모듈 최소 크기(fittingSize) {:.0} × {:.0}",
