@@ -196,5 +196,5 @@ module-api = { path = "crates/module-api" }
 
 ## 위젯 갱신
 
-`THIRD_PARTY_NOTICES.md` 의 절차로 포크를 빌드해(`third_party/siteping/` 의 로컬 패치 포함) `crates/html-review-webview/assets/siteping-widget.global.js` 를 바꾸고
+`THIRD_PARTY_NOTICES.md` 의 절차로 포크를 빌드해 `crates/html-review-webview/assets/siteping-widget.global.js` 를 바꾸고
 고지의 커밋과 해시를 고친다.
