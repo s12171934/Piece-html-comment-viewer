@@ -4,8 +4,10 @@
 //! (`magnification`)이고, ⌘+ · ⌘- · ⌘0 은 페이지를 다시 배치하는 확대(`pageZoom`)를 아래 단계로 바꾼다.
 //! ⌘0 은 둘 다 실제 크기로 되돌린다.
 
-/// ⌘+ · ⌘- 가 오가는 페이지 확대 단계(Safari 와 같은 값).
-pub const PAGE_ZOOM_STEPS: [f64; 11] = [0.5, 0.75, 0.85, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+/// ⌘+ · ⌘- 가 오가는 페이지 확대 단계. Safari 단계에 큰 문서를 한눈에 보기 위한 25·33% 를 더했다.
+pub const PAGE_ZOOM_STEPS: [f64; 13] = [
+    0.25, 0.33, 0.5, 0.75, 0.85, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+];
 
 /// 단축키 하나가 하는 일.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,7 +61,8 @@ mod tests {
         assert_eq!(next_page_zoom(1.0, ZoomKey::In), Some(1.15));
         assert_eq!(next_page_zoom(1.0, ZoomKey::Out), Some(0.85));
         assert_eq!(next_page_zoom(3.0, ZoomKey::In), None);
-        assert_eq!(next_page_zoom(0.5, ZoomKey::Out), None);
+        assert_eq!(next_page_zoom(0.5, ZoomKey::Out), Some(0.33));
+        assert_eq!(next_page_zoom(0.25, ZoomKey::Out), None);
         assert_eq!(next_page_zoom(2.0, ZoomKey::Reset), Some(1.0));
         // 단계 사이 값(다른 곳에서 바뀐 확대)은 가까운 다음 단계로 간다.
         assert_eq!(next_page_zoom(1.1, ZoomKey::In), Some(1.15));
