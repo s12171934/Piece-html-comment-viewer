@@ -63,6 +63,9 @@ use std::{
 
 /// 사이드바 안쪽 여백. 사이드바 너비는 [`PaneLayout`] 이 정하고 사용자가 끌어 바꾼다.
 const INSET: f64 = 12.0;
+/// 댓글 목록(스크롤) 안 글이 사이드바 너비에서 더 잃는 폭: 세로 스크롤 막대와 목록 안쪽 여백.
+/// 빼지 않으면 줄바꿈 기준폭이 실제 폭보다 넓어, 특정 너비에서 한 줄 높이에 두 줄을 그린다.
+const LIST_EXTRA: f64 = 13.0;
 /// 한 번에 그리는 DOM 트리 행 수 상한(펼친 노드 기준). 넘으면 안내 문구를 붙인다.
 const MAX_TREE_ROWS: usize = 600;
 
@@ -1065,12 +1068,12 @@ impl HtmlReviewSurface {
         web.bottomAnchor()
             .constraintEqualToAnchor(&center.bottomAnchor())
             .setActive(true);
-        // 창이 아주 좁을 때는 이 제약이 먼저 양보한다(필수 제약끼리 충돌하지 않게).
-        let min = center
+        // 모듈의 필수 최소 폭은 이 웹뷰 칸 하나다(사이드바는 폭이 모자라면 줄거나 접힌다). 호스트는
+        // 이 값을 fittingSize 로 재어 창 최소 크기에 반영한다.
+        center
             .widthAnchor()
-            .constraintGreaterThanOrEqualToConstant(PaneLayout::WEB_MIN);
-        min.setPriority(999.0);
-        min.setActive(true);
+            .constraintGreaterThanOrEqualToConstant(PaneLayout::WEB_MIN)
+            .setActive(true);
         (center, left, right)
     }
 
@@ -1463,7 +1466,7 @@ impl HtmlReviewSurface {
         fit.clear_transient();
         let t: &AnyObject = self.target.as_ref();
         // 왼쪽 버튼 칸(72)과 간격을 뺀 글 칸.
-        let text_offset = 2.0 * INSET + 84.0;
+        let text_offset = 2.0 * INSET + LIST_EXTRA + 84.0;
         let mut infos = Vec::with_capacity(s.comments.len());
         for (i, row) in s.comments.iter().enumerate() {
             infos.push(RowInfo {
@@ -1585,7 +1588,7 @@ impl HtmlReviewSurface {
             _ => None,
         };
         if let Some(text) = empty {
-            let hint = fit.wrapping(text, 2.0 * INSET, true, mtm);
+            let hint = fit.wrapping(text, 2.0 * INSET + LIST_EXTRA, true, mtm);
             caption(&hint);
             l.list.addArrangedSubview(&hint);
         }

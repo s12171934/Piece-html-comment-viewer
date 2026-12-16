@@ -11,7 +11,7 @@ pub mod store;
 mod time;
 pub mod view;
 
-pub use layout::PaneLayout;
+pub use layout::{PaneFit, PaneLayout};
 pub use model::{AnchorState, AnchorStatus, Annotation, Comment, CommentFile, DocumentMeta, Reply};
 pub use module::{
     actions, open_file_command, set_folder_command, set_layout_command, settings_keys,

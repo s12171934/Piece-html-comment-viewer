@@ -61,6 +61,11 @@
   막대의 **◧ 파일**·**댓글 ◨** 로 사이드바를 접고 편다. 댓글 목록과 DOM 트리 사이 경계도 끌 수 있고 두 번 클릭하면
   기본 비율(0.55)로 돌아간다. 너비·접힘·비율은 `set-layout` 으로 모듈에 보내 `workspace.json` 에 작업 폴더와 함께 두고
   다음 활성화에 복원한다(작업 상태이므로 설정 범위에 두지 않는다).
+  기록하는 것은 사람이 바꾼 값뿐이다: 실제로 옮긴 분할선 쪽 너비(누르기만 했거나 다른 쪽이 함께 바뀐 것은 아님),
+  두 번 클릭, 접기 버튼. 창·호스트 크기 변경으로 생긴 너비는 기록하지 않는다.
+- **좁은 폭**: 호스트가 주는 폭이 세 칸 최소(180 + 360 + 280)보다 좁으면 사이드바를 최소 너비까지 비례로 줄이고, 그래도
+  모자라면 파일 → 댓글 순으로 잠시 접는다(기록하지 않음, 폭이 생기면 기록된 너비로 돌아온다). 잠시 접힌 쪽을 접기 버튼으로
+  펴면 그 폭에서는 다시 접지 않는다. 표면의 필수 최소 크기(`fittingSize`)는 360 × 400 pt 다(보드 계약 상한 764 × 592).
 
 - **작업 폴더(좌측)**: **폴더 선택…** 으로 고른 폴더 안의 `.html`/`.htm` 을 하위 폴더까지 상대 경로 순으로 보인다(숨김 항목·
   `node_modules`·링크 폴더 제외, 깊이 12·파일 2000개 상한). 항목을 누르면 가운데에서 연다(`open-file`). 파일별 댓글 수와
@@ -105,11 +110,16 @@ cargo run -p html-review-harness -- fixtures/sample.html --store-beside-file
 cargo run -p html-review-harness -- fixtures/sample.html --data-dir /tmp/review-data
 # 파일 없이 작업 폴더만 열기(왼쪽 목록에서 고른다)
 cargo run -p html-review-harness -- --folder fixtures
+# 보드 기본 창 크기로(좁은 피스 폭 확인)
+cargo run -p html-review-harness -- fixtures/sample.html --board-window --activate
 ```
 
 - 환경변수 `HTML_REVIEW_STORE_BESIDE_FILE=1|0`, `HTML_REVIEW_DATA_DIR=<폴더>` 로도 바꿀 수 있다.
 - 저장 방식 옵션은 모듈 설정 `storeBesideFile` 에 기록되고 다음 실행에도 유지된다. 옵션이 없으면 저장된 설정을 쓴다.
 - 기본으로 창을 띄워도 앱을 앞으로 가져오지 않는다. 앞으로 가져오려면 `--activate`.
+  가려진 창에서는 WebKit 이 그리기를 멈춰 웹뷰가 비어 보인다(캡처할 때는 `--activate`).
+- `--board-window` 는 보드 기본 창 크기(960 × 680 pt)로 띄워 좁은 피스 폭을 확인한다. 표준 오류에 모듈의 최소 크기
+  (`fittingSize`)를 남긴다.
 - 오른쪽 사이드바의 **＋ 새 댓글** → 페이지에서 요소를 클릭하고 내용을 입력해 보낸다. 또는 페이지에서 요소를 우클릭해
   **이 요소에 댓글 달기** 를 고른다.
 - 왼쪽 **폴더 선택…** 은 하네스(셸 대역)가 창에 붙은 시트로 `NSOpenPanel` 을 연다.
