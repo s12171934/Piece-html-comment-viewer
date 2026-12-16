@@ -126,6 +126,8 @@ define_class!(
             }
             eprintln!("[board] 보드 대역 접힘 = {collapsed}");
             self.set_collapsed(collapsed);
+            // 펼칠 때 사이드바에서 숨긴 항목은 계속 숨긴다.
+            self.refresh();
         }
 
         #[unsafe(method(sidebarSwitchChanged:))]
@@ -389,7 +391,8 @@ impl Board {
             b.setState(state(v));
         }
         let shown = visible.unwrap_or(false);
-        i.item.setHidden(!shown);
+        // 접힌 열에서는 항목도 숨긴다(접기가 숨긴 것을 되살리지 않게).
+        i.item.setHidden(!shown || i.collapsed.get());
         i.hidden_note.setStringValue(&ns(match visible {
             None => "사이드바를 선언하지 않은 피스",
             Some(false) => "사이드바에서 숨김",
