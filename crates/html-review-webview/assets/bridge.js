@@ -312,11 +312,10 @@
   // contextmenu 는 네이티브 메뉴가 열리기 전에 온다. 그때 가장 안쪽 요소를 기억해 두고, 메뉴 항목을
   // 고르면 네이티브가 commentOnContextTarget 을 부른다. 기본 메뉴는 막지 않는다.
   var contextTarget = null;
-  /** 위젯의 클릭 선택과 같은 규칙: SVG 안쪽은 <svg> 를 담은 요소, 위젯 요소·body·html 은 대상 아님. */
+  /** 위젯의 클릭 선택과 같은 규칙: 가장 안쪽 요소(SVG 안의 path·rect·text 도 그대로), 위젯 요소·body·html 은 대상 아님. */
   function pickTarget(node) {
     var el = node && node.nodeType === 1 ? node : node && node.parentElement;
-    if (el instanceof SVGElement) el = (el.ownerSVGElement || el).parentElement;
-    if (!(el instanceof HTMLElement) || el === document.body || el === document.documentElement) return null;
+    if (!(el instanceof HTMLElement || el instanceof SVGElement) || el === document.body || el === document.documentElement) return null;
     if (el.closest("siteping-widget,#siteping-markers,#sp-tooltip,[data-siteping-ignore=\"true\"]")) return null;
     return el;
   }

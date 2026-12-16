@@ -5,7 +5,7 @@
 - 원본: https://github.com/siteping/siteping (MIT)
 - 사용한 포크: https://github.com/s12171934/siteping
   - 기준 커밋: `c55dd264fc8391a84591f0d020d93ec1a9381e28` (main)
-  - 빌드한 커밋: `171527cb032aa2f2e9418f1d9af118714c034a1e` (브랜치 `feat/trim-2`,
+  - 빌드한 커밋: `45ecd8aee483fb1188edbc3b1c41de6869ee5117` (브랜치 `feat/trim-2`,
     `feat/sidebar-controls-trim` → `feat/marker-status` 위)
     추가한 것: 공개 이벤트 `markers:status`, 설정 `strictAnchorKey`, `showFab`, `showPanel`, `commentOnly`,
     `pinLabel`, `elementInspector`(개발자도구식 요소 강조), 인스턴스 메서드 `startAnnotation`·`cancelAnnotation`·
@@ -17,10 +17,11 @@
     `enableScreenshot`·`captureDiagnostics`·`panelActions` 는 경고만 남기고 무시한다.
     드래그로 그린 영역의 앵커는 `data-feedback-anchor` 조상보다 먼저 영역을 담는 가장 안쪽 요소로 잡는다
     (`findAnchorElement`, 리프 우선, 171527c). 키는 그대로 앵커에 기록된다.
+    클릭·`commentOn` 도 SVG 안의 가장 안쪽 요소(`rect`·`circle`·`text` 등)를 그대로 대상으로 삼는다(45ecd8a).
 - 빌드: 포크 루트에서 `bun install && bun run build` → `packages/widget/dist/index.global.js`
   (`@siteping/widget` 0.12.7, 전역 `SitePing`, bun 1.3.11). 마지막 줄의 `//# sourceMappingURL=` 만 지우고 복사했다.
   `30704df` 로 빌드하면 이전 복사본(`3699c097…e6da`)과 같은 해시가 나온다.
-- 복사본 SHA-256: `0521cfd19898a5e86c022e240dc82f7a7572fd2e8e7fc90bde5f71f1439e544e`
+- 복사본 SHA-256: `12f40bfa0310e075197610785f50fc805bc3d779e01d307fac5d1503260c66a0`
 
 ```text
 MIT License
