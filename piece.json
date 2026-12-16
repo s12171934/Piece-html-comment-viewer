@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "mac-html-review",
   "title": "HTML 리뷰",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "entryPoint": "crates/html-review/src/lib.rs",
   "runtimeBuild": {
     "manifestPath": "crates/peace-piece-runtime/Cargo.toml"
