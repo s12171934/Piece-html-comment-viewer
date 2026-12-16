@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-14
+    # 셸 템플릿의 macos-14 는 GitHub 가 더 이상 받지 않는다(2026-12-16 "not supported" 로 취소). 지원 이미지 중 최신을 쓴다.
+    runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.0"
     steps:
