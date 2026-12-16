@@ -21,6 +21,7 @@
 //! 폴더 선택 패널은 어댑터가 만들지 않는다. 셸이 준 [`FolderPicker`] 를 부르고, 받은 경로를
 //! `set-folder` 명령으로 보낸다. 선택기가 없으면 버튼을 끈다.
 
+use crate::zoom::{next_page_zoom, ZoomKey};
 use crate::{
     bridge_call, init_script, markers_visible_script, page_request_script,
     panes::{match_width, Fit, PaneControl, PaneParts, ResizableSplit},
@@ -41,10 +42,11 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSBox, NSBoxType, NSButton, NSButtonType, NSColor, NSControlStateValueOff,
-    NSControlStateValueOn, NSEvent, NSFont, NSLayoutAttribute, NSLayoutConstraintOrientation,
-    NSLineBreakMode, NSMenu, NSMenuItem, NSScrollView, NSSearchField, NSSegmentSwitchTracking,
-    NSSegmentedControl, NSStackView, NSStackViewDistribution, NSStackViewGravity, NSTextAlignment,
-    NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView,
+    NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSFont, NSLayoutAttribute,
+    NSLayoutConstraintOrientation, NSLineBreakMode, NSMenu, NSMenuItem, NSScrollView,
+    NSSearchField, NSSegmentSwitchTracking, NSSegmentedControl, NSStackView,
+    NSStackViewDistribution, NSStackViewGravity, NSTextAlignment, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{
     NSArray, NSEdgeInsets, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
@@ -151,8 +153,8 @@ impl FlippedView {
 const CONTEXT_COMMENT_TITLE: &str = "이 요소에 댓글 달기";
 
 define_class!(
-    // SAFETY: WKWebView 하위 클래스. 컨텍스트 메뉴가 열리기 직전에 항목 하나를 덧붙이는 것 외에
-    // 바꾸는 것이 없고, 원래 처리는 super 로 먼저 넘긴다.
+    // SAFETY: WKWebView 하위 클래스. 컨텍스트 메뉴가 열리기 직전에 항목 하나를 덧붙이고, 확대·축소
+    // 단축키(⌘+ · ⌘- · ⌘0)를 받는 것 외에 바꾸는 것이 없다. 나머지 처리는 super 로 넘긴다.
     #[unsafe(super(WKWebView, NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "HtmlReviewWebView"]
@@ -178,6 +180,15 @@ define_class!(
             menu.insertItem_atIndex(&item, 0);
         }
 
+        /// ⌘+ · ⌘- 는 페이지 확대 단계를, ⌘0 은 페이지 확대와 핀치 배율을 실제 크기로 되돌린다
+        /// (Safari 와 같다). 창의 뷰들이 메뉴보다 먼저 받으므로 호스트(보드) 메뉴가 없어도 동작한다.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            // define_class 안에서는 `return` 을 쓰지 않는다(반환값을 Bool 로 바꾸는 매크로).
+            self.zoom_shortcut(event)
+                || unsafe { msg_send![super(self), performKeyEquivalent: event] }
+        }
+
         #[unsafe(method(commentOnContextTarget:))]
         fn comment_on_context_target(&self, _sender: &NSMenuItem) {
             eval(self, &bridge_call("commentOnContextTarget", &serde_json::Value::Null));
@@ -186,6 +197,33 @@ define_class!(
 );
 
 impl ReviewWebView {
+    /// ⌘ 만 누른 확대·축소 키면 처리하고 `true`.
+    fn zoom_shortcut(&self, event: &NSEvent) -> bool {
+        let flags = event.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask;
+        let extra = NSEventModifierFlags::Control
+            | NSEventModifierFlags::Option
+            | NSEventModifierFlags::Function;
+        if !flags.contains(NSEventModifierFlags::Command) || flags.intersects(extra) {
+            return false;
+        }
+        let Some(key) = event
+            .charactersIgnoringModifiers()
+            .and_then(|c| ZoomKey::from_key(&c.to_string()))
+        else {
+            return false;
+        };
+        let current = unsafe { self.pageZoom() };
+        if key == ZoomKey::Reset {
+            unsafe { self.setMagnification_centeredAtPoint(1.0, NSPoint::new(0.0, 0.0)) };
+        }
+        if let Some(zoom) = next_page_zoom(current, key) {
+            unsafe { self.setPageZoom(zoom) };
+            eprintln!("[html-review] 페이지 확대 {:.0}%", zoom * 100.0);
+        }
+        // 끝 단계에서도 키를 먹는다(메뉴의 다른 동작으로 새지 않게).
+        true
+    }
+
     /// 하위 클래스로 만든 웹뷰를 `WKWebView` 로 돌려준다(나머지 코드는 하위 클래스를 몰라도 된다).
     fn create(
         mtm: MainThreadMarker,
@@ -938,6 +976,8 @@ impl HtmlReviewSurface {
         let content = unsafe { config.userContentController() };
         let web = ReviewWebView::create(mtm, frame, &config);
         unsafe { web.setInspectable(true) };
+        // 트랙패드 핀치·두 손가락 두 번 탭으로 화면 배율을 바꾼다(⌘0 으로 되돌림).
+        unsafe { web.setAllowsMagnification(true) };
         web.setAccessibilityLabel(Some(&ns("HTML 문서")));
         let left_fit = Fit::new(PaneLayout::LEFT_DEFAULT);
         let right_fit = Fit::new(PaneLayout::RIGHT_DEFAULT);

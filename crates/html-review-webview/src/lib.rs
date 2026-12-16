@@ -17,6 +17,7 @@ mod panes;
 mod surface;
 #[cfg(target_os = "macos")]
 pub mod view_api;
+pub mod zoom;
 #[cfg(target_os = "macos")]
 pub use surface::{HtmlReviewSurface, HtmlReviewViewFactory};
 
